@@ -6,6 +6,7 @@ import path from 'node:path';
 import { PrismaClient } from '@prisma/client';
 import { createCapacityExerciseMappingService } from '../capacity-prescriptions/capacity-exercise-mapping.service.js';
 import { libraryService } from '../library/library.service.js';
+import { workoutService } from '../workout/workout.service.js';
 import { assertApprovedWorkoutExerciseIds } from '../workout/workout-planning.helpers.js';
 import {
   PRODUCT_ASSESSMENT_TYPES,
@@ -149,6 +150,32 @@ describeDatabase('installContractDefaults database integration', () => {
     await expect(mappingWithProbe.setMapping(context, technical.id, root.id, 0))
       .resolves.toMatchObject({ exerciseLibraryId: root.id, mappingRevision: 1 });
     expect(lockObserved).toBe(1);
+    const aluno = await prisma.aluno.create({ data: { contractId: target.id, professorId: professor.id } });
+    const plan = await prisma.trainingPlan.create({ data: {
+      professorId: professor.id, alunoId: aluno.id, name: 'Plano sintético de histórico',
+      startDate: new Date('2026-12-01T00:00:00.000Z'), endDate: new Date('2026-12-31T00:00:00.000Z'),
+    } });
+    const makeDay = async (weekNumber: number) => {
+      const date = new Date(Date.UTC(2026, 11, weekNumber === 1 ? 7 : 14));
+      const template = await prisma.workoutTemplate.create({ data: {
+        planId: plan.id, mesocycleNumber: 1, weekNumber, weekStartDate: date,
+      } });
+      const day = await prisma.workoutDay.create({ data: { templateId: template.id, dayOfWeek: 1, workoutDate: date } });
+      return { template, day };
+    };
+    const historical = await makeDay(1);
+    const planned = await makeDay(2);
+    const input = { workoutDayId: historical.day.id, exerciseId: root.id,
+      section: 'principal', exerciseOrder: 1 };
+    const oldWorkout = await workoutService.addExerciseToDay(input, target.id);
+    await expect(workoutService.releaseTemplate(historical.template.id, target.id))
+      .resolves.toMatchObject({ released: true });
+    const readHistory = () => prisma.workoutExercise.findUniqueOrThrow({
+      where: { id: oldWorkout.id }, include: { releasedCatalog: true },
+    });
+    const frozenWorkout = await readHistory();
+    expect(frozenWorkout.exerciseId).toBe(root.id);
+    expect(frozenWorkout.releasedCatalog).not.toBeNull();
     const results = await Promise.allSettled([
       libraryService.createExerciseVersion(target.id, root.id, { notes: 'Nova orientação' }, root.version, user.id),
       libraryService.createExerciseVersion(target.id, root.id, { notes: 'Candidato concorrente' }, root.version, user.id),
@@ -179,6 +206,17 @@ describeDatabase('installContractDefaults database integration', () => {
       .resolves.toMatchObject({ exerciseLibraryId: root.id, mappingRevision: 1, currentExerciseAvailable: false });
     await expect(mapping.setMapping(context, technical.id, candidate.id, 1))
       .resolves.toMatchObject({ exerciseLibraryId: candidate.id, mappingRevision: 2 });
+    await expect(readHistory()).resolves.toEqual(frozenWorkout);
+    await expect(workoutService.releaseTemplate(historical.template.id, target.id))
+      .resolves.toMatchObject({ released: true });
+    await expect(workoutService.addExerciseToDay({ ...input, workoutDayId: planned.day.id }, target.id))
+      .rejects.toMatchObject({ code: 'INVALID_RESISTANCE_STRUCTURE' });
+    const newWorkout = await workoutService.addExerciseToDay({
+      ...input, workoutDayId: planned.day.id, exerciseId: candidate.id,
+    }, target.id);
+    expect(newWorkout.exerciseId).toBe(candidate.id);
+    expect(newWorkout.id).not.toBe(oldWorkout.id);
+    await expect(readHistory()).resolves.toEqual(frozenWorkout);
     const previous = await prisma.exerciseLibrary.findUniqueOrThrow({ where: { id: root.id } });
     expect(previous).toMatchObject({ name: root.name, notes: root.notes, curationStatus: 'inactive' });
     expect(previous.supersededAt).not.toBeNull();
