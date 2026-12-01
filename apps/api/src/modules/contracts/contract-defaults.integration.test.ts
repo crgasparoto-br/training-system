@@ -104,17 +104,22 @@ describeDatabase('installContractDefaults database integration', () => {
 
 
   it('#582: regularizes the same identity and keeps publication eligible during concurrent review', async () => {
+    const database = new URL(process.env.DATABASE_URL ?? '');
+    if (!['localhost', '127.0.0.1'].includes(database.hostname) || database.pathname !== '/training_system_test') {
+      throw new Error('#582 historical release requires the disposable localhost training_system_test service');
+    }
+    // Released exercise rows are deliberately undeletable. As other release
+    // integrations do, leave this unique fixture for the disposable CI DB
+    // lifecycle, rather than attempting to bypass the production guard.
     const target = await prisma.companyContract.create({
       data: { type: 'academy', document: `issue582-${randomUUID()}`, name: 'Exercise versions' },
     });
-    targetContractId = target.id;
     const option = await prisma.collaboratorFunctionOption.create({
       data: { contractId: target.id, name: 'Administrativo', code: `admin-${randomUUID()}` },
     });
     const user = await prisma.user.create({
       data: { email: `issue582-${randomUUID()}@example.com`, type: 'professor', passwordHash: 'test-only' },
     });
-    actorUserId = user.id;
     const professor = await prisma.professor.create({
       data: { contractId: target.id, userId: user.id, collaboratorFunctionId: option.id, role: 'master' },
     });

@@ -61,24 +61,29 @@ databaseTests('#582 migration of an existing installation', () => {
         planId: plan.id, mesocycleNumber: 1, weekNumber: 1, weekStartDate: now,
       } });
       const day = await scratch.workoutDay.create({ data: { templateId: training.id, dayOfWeek: 1, workoutDate: now } });
-      for (const [id, label] of [['older-exercise', 'Exercício sintético'], ['legacy-copy', 'Exercício sintético (nova versão)']]) {
-        // The generated client targets the new schema; only query columns that exist in the old revision.
-        await scratch.$executeRaw`
-          INSERT INTO "ExerciseLibrary" ("id", "contractId", "name", "updatedAt")
-          VALUES (${id}, ${contract.id}, ${label}, ${now})
-        `;
-      }
+      // Use the pre-#582 schema and its real revision trigger. Only the
+      // original is eligible for a new workout; the unrelated old copy stays draft.
+      await scratch.$executeRaw`
+        INSERT INTO "ExerciseLibrary" (
+          "id", "contractId", "name", "category", "capacity", "instructions",
+          "curationStatus", "reviewedByUserId", "reviewedAt", "lastCurationAction", "updatedAt"
+        )
+        VALUES (
+          'older-exercise', ${contract.id}, 'Exercício sintético', 'MOBILIDADE', 'flexibility',
+          ARRAY['Preparar o movimento'], 'approved', ${user.id}, ${now}, 'approve', ${now}
+        )
+      `;
+      await scratch.$executeRaw`
+        INSERT INTO "ExerciseLibrary" ("id", "contractId", "name", "updatedAt")
+        VALUES ('legacy-copy', ${contract.id}, 'Exercício sintético (nova versão)', ${now})
+      `;
       const workout = await scratch.workoutExercise.create({ data: {
         workoutDayId: day.id, exerciseId: 'older-exercise', section: 'principal', exerciseOrder: 1,
       } });
-      await scratch.workoutReleasedExerciseSnapshot.create({ data: {
-        workoutExerciseId: workout.id, catalog: { name: 'Nome congelado', notes: 'Histórico' },
-      } });
-      // A revision at insert is normally made by the write service; model the pre-migration historical row.
-      await scratch.exerciseLibraryRevision.create({ data: {
-        id: 'existing-revision', exerciseId: 'older-exercise', contractId: contract.id,
-        version: 1, action: 'create', snapshot: { name: 'Exercício sintético' },
-      } });
+      // The authentic release trigger captures the old catalogue record.
+      await scratch.workoutTemplate.update({
+        where: { id: training.id }, data: { released: true, releasedAt: now },
+      });
       const snapshot = async () => ({
         exercises: await scratch.$queryRaw`
           SELECT to_jsonb(e) - 'versionRootId' - 'supersededAt' AS data
@@ -88,6 +93,9 @@ databaseTests('#582 migration of an existing installation', () => {
         workout: await scratch.workoutExercise.findUnique({ where: { id: workout.id }, include: { releasedCatalog: true } }),
       });
       const before = await snapshot();
+      expect(before.revisions).toHaveLength(2);
+      expect(before.workout?.exerciseId).toBe('older-exercise');
+      expect(before.workout?.releasedCatalog?.catalog).toMatchObject({ name: 'Exercício sintético' });
       cpSync(join(directory, 'migrations', migration), join(migrations, migration), { recursive: true });
       deploy();
       expect(await snapshot()).toEqual(before);
