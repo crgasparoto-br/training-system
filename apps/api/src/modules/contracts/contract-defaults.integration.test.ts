@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PrismaClient } from '@prisma/client';
+import { createCapacityExerciseMappingService } from '../capacity-prescriptions/capacity-exercise-mapping.service.js';
 import { libraryService } from '../library/library.service.js';
 import { assertApprovedWorkoutExerciseIds } from '../workout/workout-planning.helpers.js';
 import {
@@ -113,7 +114,7 @@ describeDatabase('installContractDefaults database integration', () => {
       data: { email: `issue582-${randomUUID()}@example.com`, type: 'professor', passwordHash: 'test-only' },
     });
     actorUserId = user.id;
-    await prisma.professor.create({
+    const professor = await prisma.professor.create({
       data: { contractId: target.id, userId: user.id, collaboratorFunctionId: option.id, role: 'master' },
     });
     const root = await prisma.exerciseLibrary.create({ data: {
@@ -121,6 +122,33 @@ describeDatabase('installContractDefaults database integration', () => {
       capacity: 'flexibility', instructions: ['Preparar o movimento'],
       curationStatus: 'approved', systemDefault: true, lastCurationAction: 'system_defaults_install',
     } });
+    const technical = await prisma.capacityTechnicalCatalogItem.create({ data: {
+      id: randomUUID(), contractId: target.id, category: 'exercise',
+      code: 'issue-582-mapping', name: 'Movimento técnico', createdByProfessorId: professor.id,
+    } });
+    const context = { contractId: target.id, actorProfessorId: professor.id };
+    let lockObserved = 0;
+    const probeClient = prisma.$extends({
+      query: {
+        capacityTechnicalCatalogItem: {
+          async update({ args, query }) {
+            // Independent database session, before the actual mapping write.
+            // NOWAIT gives a deterministic proof, not timing-based sleep/polling.
+            await expect(concurrentPrisma.$queryRaw`
+              SELECT "id" FROM "ExerciseLibrary"
+              WHERE "id" = ${root.id} AND "contractId" = ${target.id}
+              FOR UPDATE NOWAIT
+            `).rejects.toMatchObject({ code: 'P2010', meta: { code: '55P03' } });
+            lockObserved++;
+            return query(args);
+          },
+        },
+      },
+    });
+    const mappingWithProbe = createCapacityExerciseMappingService(probeClient as unknown as PrismaClient);
+    await expect(mappingWithProbe.setMapping(context, technical.id, root.id, 0))
+      .resolves.toMatchObject({ exerciseLibraryId: root.id, mappingRevision: 1 });
+    expect(lockObserved).toBe(1);
     const results = await Promise.allSettled([
       libraryService.createExerciseVersion(target.id, root.id, { notes: 'Nova orientação' }, root.version, user.id),
       libraryService.createExerciseVersion(target.id, root.id, { notes: 'Candidato concorrente' }, root.version, user.id),
@@ -143,6 +171,14 @@ describeDatabase('installContractDefaults database integration', () => {
     const published = await libraryService.reviewExercise(target.id, candidate.id, pending.version, 'approve', user.id);
     expect(published.contentVersion).toBe(candidate.contentVersion);
     expect((await libraryService.listExercises(target.id)).map(row => row.id)).toEqual([candidate.id]);
+    const mapping = createCapacityExerciseMappingService(prisma);
+    // If publication wins first, the retired ID cannot be applied again.
+    await expect(mapping.setMapping(context, technical.id, root.id, 1))
+      .rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(mapping.resolveMapping(target.id, technical.id))
+      .resolves.toMatchObject({ exerciseLibraryId: root.id, mappingRevision: 1, currentExerciseAvailable: false });
+    await expect(mapping.setMapping(context, technical.id, candidate.id, 1))
+      .resolves.toMatchObject({ exerciseLibraryId: candidate.id, mappingRevision: 2 });
     const previous = await prisma.exerciseLibrary.findUniqueOrThrow({ where: { id: root.id } });
     expect(previous).toMatchObject({ name: root.name, notes: root.notes, curationStatus: 'inactive' });
     expect(previous.supersededAt).not.toBeNull();
