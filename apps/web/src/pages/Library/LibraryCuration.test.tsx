@@ -52,6 +52,26 @@ describe('library administrative curation (#394)', () => {
     expect(libraryService.listExercises).toHaveBeenCalledWith(expect.objectContaining({ scope: 'all' }));
   });
 
+  it.each([
+    { role: master, scope: 'all', notices: 2 },
+    { role: professor, scope: 'official', notices: 0 },
+  ])('#582 preserves separate rows and shows unconfirmed copy hints only in scope $scope',
+    async ({ role, scope, notices }) => {
+      vi.mocked(useAuthStore).mockReturnValue({ user: role } as never);
+      vi.mocked(libraryService.listExercises).mockResolvedValue([
+        { ...draft, curationStatus: 'approved' },
+        { ...draft, id: 'unrelated-legacy-copy', name: 'Agachamento (nova versão)', curationStatus: 'approved' },
+      ]);
+      render(<Library />);
+      expect(await screen.findByText('Agachamento')).toBeInTheDocument();
+      expect(screen.getByText('Agachamento (nova versão)')).toBeInTheDocument();
+      expect(screen.queryAllByText('Possível cópia antiga — vínculo não confirmado')).toHaveLength(notices);
+      expect(libraryService.listExercises).toHaveBeenCalledWith(expect.objectContaining({ scope }));
+      expect(libraryService.createExercise).not.toHaveBeenCalled();
+      expect(libraryService.createExerciseVersion).not.toHaveBeenCalled();
+      expect(libraryService.updateExercise).not.toHaveBeenCalled();
+    });
+
   it('#570 labels system-approved defaults and shows an editorial version, not a technical action counter', async () => {
     vi.mocked(libraryService.listExercises).mockResolvedValue([{
       ...draft, systemDefault: true, curationStatus: 'approved', contentVersion: 1, version: 4,

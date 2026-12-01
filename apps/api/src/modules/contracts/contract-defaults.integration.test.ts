@@ -181,6 +181,15 @@ describeDatabase('installContractDefaults database integration', () => {
     const frozenWorkout = await readHistory();
     expect(frozenWorkout.exerciseId).toBe(root.id);
     expect(frozenWorkout.releasedCatalog).not.toBeNull();
+    const executionDate = new Date('2026-12-07T12:00:00.000Z');
+    const oldExecution = await workoutService.recordExecution({
+      workoutExerciseId: oldWorkout.id, alunoId: aluno.id, executionDate, repsCompleted: 6, loadUsed: 4,
+    });
+    const oldProgressKey = { alunoId: aluno.id, exerciseId: root.id };
+    const oldProgress = await prisma.alunoExerciseProgress.findUniqueOrThrow({
+      where: { alunoId_exerciseId: oldProgressKey },
+    });
+    expect(oldProgress).toMatchObject({ lastLoad: 4, maxLoad: 4 });
     const results = await Promise.allSettled([
       libraryService.createExerciseVersion(target.id, root.id, { notes: 'Nova orientação' }, root.version, user.id),
       libraryService.createExerciseVersion(target.id, root.id, { notes: 'Candidato concorrente' }, root.version, user.id),
@@ -222,6 +231,26 @@ describeDatabase('installContractDefaults database integration', () => {
     expect(newWorkout.exerciseId).toBe(candidate.id);
     expect(newWorkout.id).not.toBe(oldWorkout.id);
     await expect(readHistory()).resolves.toEqual(frozenWorkout);
+    await expect(workoutService.releaseTemplate(planned.template.id, target.id)).resolves.toMatchObject({ released: true });
+    const newExecution = await workoutService.recordExecution({
+      workoutExerciseId: newWorkout.id, alunoId: aluno.id,
+      executionDate: new Date('2026-12-14T12:00:00.000Z'), repsCompleted: 8, loadUsed: 7,
+    });
+    const executions = await workoutService.getExecutionsByAluno(aluno.id,
+      new Date('2026-12-01T00:00:00.000Z'), new Date('2026-12-31T23:59:59.999Z'));
+    expect(executions).toEqual([
+      expect.objectContaining({ id: newExecution.id, workoutExerciseId: newWorkout.id, repsCompleted: 8, loadUsed: 7,
+        workoutExercise: expect.objectContaining({ exerciseId: candidate.id }) }),
+      expect.objectContaining({ id: oldExecution.id, workoutExerciseId: oldWorkout.id, repsCompleted: 6, loadUsed: 4,
+        workoutExercise: expect.objectContaining({ exerciseId: root.id,
+          exercise: expect.objectContaining({ name: root.name, notes: root.notes }) }) }),
+    ]);
+    await expect(prisma.alunoExerciseProgress.findUniqueOrThrow({
+      where: { alunoId_exerciseId: oldProgressKey },
+    })).resolves.toEqual(oldProgress);
+    await expect(prisma.alunoExerciseProgress.findUniqueOrThrow({
+      where: { alunoId_exerciseId: { alunoId: aluno.id, exerciseId: candidate.id } },
+    })).resolves.toMatchObject({ lastLoad: 7, maxLoad: 7 });
     const previous = await prisma.exerciseLibrary.findUniqueOrThrow({ where: { id: root.id } });
     expect(previous).toMatchObject({ name: root.name, notes: root.notes, curationStatus: 'inactive' });
     expect(previous.supersededAt).not.toBeNull();

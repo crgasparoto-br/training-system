@@ -1,10 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { isAxiosError } from 'axios';
 import { Plus, Search, Filter, Edit, Archive, Eye, X, Check, Send, RotateCcw, Copy, Video as VideoIcon, BookOpen } from 'lucide-react';
 import { libraryService, type Exercise, type ExerciseFilters, type ExerciseCurationAction } from '../../services/library.service';
 import { useAuthStore } from '../../stores/useAuthStore';
 import ExerciseModal from './ExerciseModal';
 import LibraryStats from './LibraryStats';
+import { suspectedUnlinkedCopyIds } from './legacy-copy-advisory';
 
 const LOAD_TYPES = [
   { value: 'H', label: 'Halteres' },
@@ -170,6 +171,8 @@ export default function Library() {
   const historicalApprovalCount = exercises.filter(
     (exercise) => exercise.curationStatus === 'approved' && exercise.legacyGrandfathered,
   ).length;
+  const copyReviewIds = useMemo(() => canManage ? suspectedUnlinkedCopyIds(exercises) : new Set<string>(),
+    [canManage, exercises]);
   const visibleExercises = canManage && showLegacyOnly
     ? exercises.filter((exercise) => exercise.curationStatus === 'approved' && exercise.legacyGrandfathered)
     : exercises;
@@ -472,7 +475,7 @@ export default function Library() {
                       <td className="px-6 py-4 whitespace-nowrap">
                         <div className="flex items-center gap-2">
                           <div className="text-sm font-medium text-gray-900">{exercise.name}</div>
-                          {canManage && !exercise.versionRootId && /\(nova versão\)\s*$/i.test(exercise.name) && (
+                          {canManage && copyReviewIds.has(exercise.id) && (
                             <p className="text-xs text-amber-700">Possível cópia antiga — vínculo não confirmado</p>
                           )}
                           {exercise.videoUrl && (
