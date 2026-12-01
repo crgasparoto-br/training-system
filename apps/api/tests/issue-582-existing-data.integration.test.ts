@@ -16,7 +16,7 @@ databaseTests('#582 migration of an existing installation', () => {
     if (!['localhost', '127.0.0.1'].includes(origin.hostname) || origin.pathname !== '/training_system_test') {
       throw new Error('#582 migration replay requires the disposable localhost training_system_test service');
     }
-    const name = 'issue582_' + randomUUID().replaceAll('-', '');
+    const name = 'issue582_' + randomUUID().replace(/-/g, '');
     const url = new URL(origin);
     url.pathname = '/' + name;
     const temporary = mkdtempSync(join(tmpdir(), 'issue582-prisma-'));
