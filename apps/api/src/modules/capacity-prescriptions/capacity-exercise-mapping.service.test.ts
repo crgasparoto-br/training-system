@@ -155,7 +155,9 @@ describe('capacity exercise operational mapping metadata', () => {
 
   it('#394 A-394-018: writes media provenance into new mapping snapshots', async () => {
     const update = jest.fn().mockResolvedValue({});
+    const lock = jest.fn().mockResolvedValue([{ id: 'library-1' }]);
     const transactionClient = {
+      $queryRaw: lock,
       professor: { findFirst: jest.fn().mockResolvedValue({ id: 'professor-1' }) },
       capacityTechnicalCatalogItem: {
         findFirst: jest.fn().mockResolvedValue({
@@ -180,6 +182,8 @@ describe('capacity exercise operational mapping metadata', () => {
       { contractId: 'contract-a', actorProfessorId: 'professor-1' },
       'technical-1', 'library-1', 0
     );
+    expect(lock.mock.calls[0][0].sql).toContain('FOR SHARE');
+    expect(lock.mock.invocationCallOrder[0]).toBeLessThan(update.mock.invocationCallOrder[0]);
     expect(result.operationalExerciseSnapshot).toMatchObject({
       videoUrl: 'https://example.org/company-video',
       mediaOrigin: 'company_production',
@@ -193,7 +197,9 @@ describe('capacity exercise operational mapping metadata', () => {
   it('rejects an operational exercise outside the tenant before persisting the mapping', async () => {
     const update = jest.fn();
     const exerciseFindFirst = jest.fn().mockResolvedValue(null);
+    const lock = jest.fn().mockResolvedValue([]);
     const transactionClient = {
+      $queryRaw: lock,
       professor: { findFirst: jest.fn().mockResolvedValue({ id: 'professor-1' }) },
       capacityTechnicalCatalogItem: {
         findFirst: jest.fn().mockResolvedValue({
@@ -224,9 +230,8 @@ describe('capacity exercise operational mapping metadata', () => {
       code: 'INVALID_INPUT',
       message: 'Exercício operacional inexistente ou fora do contrato',
     });
-    expect(exerciseFindFirst).toHaveBeenCalledWith({
-      where: { id: 'library-from-contract-b', contractId: 'contract-a', curationStatus: 'approved', legacyGrandfathered: false },
-    });
+    expect(lock.mock.calls[0][0].values).toEqual(['library-from-contract-b', 'contract-a']);
+    expect(exerciseFindFirst).not.toHaveBeenCalled();
     expect(update).not.toHaveBeenCalled();
   });
   it('preserves a deactivated mapping snapshot but blocks new operational availability', async () => {
