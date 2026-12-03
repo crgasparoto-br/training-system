@@ -18,3 +18,20 @@ Creation, update and review responses and the operational Library list can retur
 2. Apply the B migration separately. Under an exclusive ExerciseLibrary lock the migration rechecks the pending condition, then enables enforcement atomically. If the condition changes or the lock cannot be acquired, the transaction fails: read back the effective mode before resuming writes. Use the repository migration recovery procedure only after confirming rollback. Do not mark a failed migration applied.
 3. Confirm the guarded mode, and prove with the real runtime identity that an A binary succeeds, a pre-A creation attempt is rejected without new row/revision, and an attempted promotion of a historical unproven successor cannot become approved. The safety rollback target is the **A application**, not the pre-A version or resetting the DB law: A already provides proof and works under the stricter database. Do not turn enforcement off to recover a pre-A writer.
 4. Preserve exact-SHA, PostgreSQL migration/test and independent audit evidence. Promotion and production action remain separate decisions. No existing detail serializer, permission, media rule or historical linkage is rewritten by this split.
+
+## Role/cluster preflight evidence (does not authorize a rollout)
+
+The isolated rehearsal can import the tracked `apps/api/scripts/lib/role-cluster-preflight.mjs`
+and its `role-cluster-guard.mjs` from the exact material tree. Pin both Git
+blobs; the fixture must not embed replacement copies. Both routes must be
+admitted by a trusted caller **before** a scoped read-only Prisma lease opens.
+The preflight compares only same-batch, seal-bound receipts from the injected
+verifier and returns status only. It takes no connection string, reads no
+environment configuration and is not called by API startup, migrations or
+deployment. The repository does not install live providers or an issuer.
+
+Synthetic evidence can validate the product source and its controlled call path
+(B-587-01), not live Render/Actions route identity, the physical provider target,
+real credential handling (B-587-03 through B-587-06), or the pre-A image. Do not
+use the production deployment or diagnostic workflows as rehearsal entrypoints.
+Keep the promotion in draft through the separate rollout decisions above.
