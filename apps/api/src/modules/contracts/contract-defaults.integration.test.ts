@@ -198,6 +198,8 @@ describeDatabase('installContractDefaults database integration', () => {
     expect(results.filter(result => result.status === 'rejected')).toHaveLength(1);
     const candidate = await prisma.exerciseLibrary.findFirstOrThrow({ where: { contractId: target.id, versionRootId: root.id } });
     expect(candidate).toMatchObject({ name: root.name, curationStatus: 'draft', contentVersion: root.contentVersion + 1 });
+    await expect(prisma.exerciseLibraryVersionProvenance.findUniqueOrThrow({ where: { candidateId: candidate.id } }))
+      .resolves.toEqual({ candidateId: candidate.id, sourceId: root.id, sourceExpectedVersion: root.version });
     expect((await libraryService.listExercises(target.id)).map(row => row.id)).toEqual([root.id]);
     expect(await libraryService.listExercises(target.id, { scope: 'all' })).toEqual([
       expect.objectContaining({ id: candidate.id, activeVersion: expect.objectContaining({ id: root.id }) }),
@@ -211,7 +213,16 @@ describeDatabase('installContractDefaults database integration', () => {
     const pending = await libraryService.reviewExercise(target.id, candidate.id, returned.version, 'submit', user.id);
     const published = await libraryService.reviewExercise(target.id, candidate.id, pending.version, 'approve', user.id);
     expect(published.contentVersion).toBe(candidate.contentVersion);
-    expect((await libraryService.listExercises(target.id)).map(row => row.id)).toEqual([candidate.id]);
+    const official = await libraryService.listExercises(target.id);
+    expect(official.map(row => row.id)).toEqual([candidate.id]);
+    const progress = await libraryService.getExerciseById(target.id, candidate.id, true);
+    for (const publicRow of [published, official[0], progress]) {
+      expect(publicRow).not.toBeNull();
+      expect(publicRow).not.toHaveProperty('versionProvenance');
+      expect(publicRow).not.toHaveProperty('versionProvenanceUses');
+      expect(publicRow).not.toHaveProperty('sourceId');
+      expect(publicRow).not.toHaveProperty('sourceExpectedVersion');
+    }
     const mapping = createCapacityExerciseMappingService(prisma);
     // If publication wins first, the retired ID cannot be applied again.
     await expect(mapping.setMapping(context, technical.id, root.id, 1))
@@ -238,6 +249,11 @@ describeDatabase('installContractDefaults database integration', () => {
     });
     const executions = await workoutService.getExecutionsByAluno(aluno.id,
       new Date('2026-12-01T00:00:00.000Z'), new Date('2026-12-31T23:59:59.999Z'));
+    for (const execution of executions) {
+      expect(execution.workoutExercise.exercise).not.toHaveProperty('versionProvenance');
+      expect(execution.workoutExercise.exercise).not.toHaveProperty('sourceId');
+      expect(execution.workoutExercise.exercise).not.toHaveProperty('sourceExpectedVersion');
+    }
     expect(executions).toEqual([
       expect.objectContaining({ id: newExecution.id, workoutExerciseId: newWorkout.id, repsCompleted: 8, loadUsed: 7,
         workoutExercise: expect.objectContaining({ exerciseId: candidate.id }) }),
@@ -255,6 +271,11 @@ describeDatabase('installContractDefaults database integration', () => {
     expect(previous).toMatchObject({ name: root.name, notes: root.notes, curationStatus: 'inactive' });
     expect(previous.supersededAt).not.toBeNull();
     const history = await libraryService.listExerciseRevisions(target.id, candidate.id);
+    for (const event of history) {
+      expect(event.snapshot).not.toHaveProperty('sourceId');
+      expect(event.snapshot).not.toHaveProperty('sourceExpectedVersion');
+      expect(event.snapshot).not.toHaveProperty('versionProvenance');
+    }
     expect(history.some(event => event.exerciseId === root.id && event.action === 'supersede')).toBe(true);
     expect(history.some(event => event.exerciseId === candidate.id && event.action === 'approve')).toBe(true);
     await installContractDefaults(target.id);

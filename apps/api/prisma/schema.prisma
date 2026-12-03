@@ -1855,6 +1855,8 @@ model ExerciseLibrary {
   supersededAt     DateTime?
   versionRoot      ExerciseLibrary?        @relation("ExerciseVersionFamily", fields: [versionRootId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   versionChildren  ExerciseLibrary[]       @relation("ExerciseVersionFamily")
+  versionProvenance ExerciseLibraryVersionProvenance? @relation("ExerciseVersionProofCandidate")
+  versionProvenanceUses ExerciseLibraryVersionProvenance[] @relation("ExerciseVersionProofSource")
   systemDefault    Boolean                 @default(false)
   createdByUserId  String?
   reviewedByUserId String?
@@ -1876,6 +1878,17 @@ model ExerciseLibrary {
   @@index([contractId, curationStatus])
   @@index([contractId, versionRootId])
   @@index([versionRootId])
+}
+
+// Kept out of ExerciseLibrary scalars and ordinary public row projections.
+model ExerciseLibraryVersionProvenance {
+  candidateId           String          @id
+  sourceId              String
+  sourceExpectedVersion Int
+  candidate             ExerciseLibrary @relation("ExerciseVersionProofCandidate", fields: [candidateId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  source                ExerciseLibrary @relation("ExerciseVersionProofSource", fields: [sourceId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([sourceId])
 }
 
 model ExerciseLibraryRevision {

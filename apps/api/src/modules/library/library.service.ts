@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { prismaRuntimeClient } from '../../common/prisma-runtime-client.js';
 import {
   ExerciseCurationStatus, LoadType, MovementType, CountingType, type Prisma,
@@ -218,8 +219,14 @@ export const libraryService = {
         Object.assign(content, { mediaOrigin: null, mediaLicense: null, mediaAuthor: null });
       }
       try {
+        // Stage A and B both write the proof before its candidate in this transaction.
+        // Allocate an opaque exercise id here so the deferred FK can bind the two writes.
+        const candidateId = randomUUID();
+        await tx.exerciseLibraryVersionProvenance.create({ data: {
+          candidateId, sourceId: source.id, sourceExpectedVersion: source.version,
+        } });
         return await tx.exerciseLibrary.create({ data: {
-          ...content, ...data, name: source.name, contractId, versionRootId: root,
+          ...content, ...data, id: candidateId, name: source.name, contractId, versionRootId: root,
           curationStatus: ExerciseCurationStatus.draft, version: 1, systemDefault: false,
           legacyGrandfathered: false, createdByUserId: actorUserId,
           lastModifiedByUserId: actorUserId, lastCurationAction: 'create_version',
