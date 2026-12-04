@@ -7,6 +7,7 @@ jest.mock('../src/common/prisma-runtime-client', () => {
     findFirstOrThrow: jest.fn(), updateMany: jest.fn(), count: jest.fn(),
   };
   const exerciseLibraryRevision = { findMany: jest.fn() };
+  const exerciseLibraryVersionProvenance = { create: jest.fn() };
   const professor = { findMany: jest.fn() };
   const workoutExercise = { count: jest.fn() };
   const aluno = { findFirst: jest.fn() };
@@ -14,9 +15,11 @@ jest.mock('../src/common/prisma-runtime-client', () => {
   const $queryRaw = jest.fn();
   return {
     prismaRuntimeClient: {
-      exerciseLibrary, exerciseLibraryRevision, workoutExercise, professor,
+      exerciseLibrary, exerciseLibraryRevision, exerciseLibraryVersionProvenance, workoutExercise, professor,
       aluno, alunoExerciseProgress, $queryRaw,
-      $transaction: jest.fn(async (callback) => callback({ exerciseLibrary, exerciseLibraryRevision, workoutExercise, $queryRaw })),
+      $transaction: jest.fn(async (callback) => callback({
+        exerciseLibrary, exerciseLibraryRevision, exerciseLibraryVersionProvenance, workoutExercise, $queryRaw,
+      })),
     },
   };
 });
@@ -24,6 +27,7 @@ jest.mock('../src/common/prisma-runtime-client', () => {
 const db = prismaRuntimeClient as unknown as {
   exerciseLibrary: Record<string, jest.Mock>;
   exerciseLibraryRevision: Record<string, jest.Mock>;
+  exerciseLibraryVersionProvenance: { create: jest.Mock };
   professor: Record<string, jest.Mock>;
   workoutExercise: Record<string, jest.Mock>;
   aluno: Record<string, jest.Mock>;
@@ -197,6 +201,46 @@ describe('issue #394: persistence and tenant-aware curation', () => {
       .rejects.toMatchObject({ kind: 'conflict' });
   });
 
+  it('#582 publishes a candidate without modifying the source', async () => {
+    const source = { ...sample, curationStatus: 'approved', versionRootId: null, legacyGrandfathered: true,
+      videoUrl: 'https://example.org/unverified', mediaOrigin: 'Própria', mediaLicense: 'old' };
+    db.exerciseLibrary.findFirst.mockResolvedValue(source);
+    db.exerciseLibrary.findMany.mockResolvedValue([source]);
+    db.exerciseLibrary.create.mockResolvedValue({ id: 'candidate', versionRootId: source.id, curationStatus: 'draft' });
+    await libraryService.createExerciseVersion('contract-1', source.id, { notes: 'Atualizado' }, source.version, 'actor-1');
+    expect(db.exerciseLibrary.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      name: source.name, versionRootId: source.id, contractId: 'contract-1',
+      curationStatus: 'draft', mediaOrigin: null, mediaLicense: null, videoUrl: source.videoUrl,
+    }) });
+    expect(db.exerciseLibraryVersionProvenance.create).toHaveBeenCalledWith({ data: {
+      candidateId: db.exerciseLibrary.create.mock.calls[0][0].data.id,
+      sourceId: source.id, sourceExpectedVersion: source.version,
+    } });
+    expect(db.exerciseLibrary.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('#582 binds the requested v2 as the private source while retaining v1 as root', async () => {
+    const source = { ...sample, id: 'second', version: 7, curationStatus: 'approved', versionRootId: 'first' };
+    db.exerciseLibrary.findFirst.mockResolvedValue(source);
+    db.exerciseLibrary.findMany.mockResolvedValue([source]);
+    db.exerciseLibrary.create.mockImplementation(async ({ data }) => data);
+    try {
+      const candidate = await libraryService.createExerciseVersion('contract-1', source.id, { notes: 'Terceira versão' }, 7, 'actor-1');
+      expect(candidate).toMatchObject({ versionRootId: 'first' });
+      expect(candidate).not.toHaveProperty('versionProvenance');
+      expect(candidate).not.toHaveProperty('sourceId');
+      expect(candidate).not.toHaveProperty('sourceExpectedVersion');
+      expect(db.exerciseLibraryVersionProvenance.create).toHaveBeenCalledWith({ data: {
+        candidateId: candidate.id, sourceId: 'second', sourceExpectedVersion: 7,
+      } });
+      expect(db.exerciseLibraryVersionProvenance.create.mock.invocationCallOrder[0])
+        .toBeLessThan(db.exerciseLibrary.create.mock.invocationCallOrder[0]);
+      expect(db.exerciseLibrary.updateMany).not.toHaveBeenCalled();
+    } finally {
+      db.exerciseLibrary.create.mockReset();
+    }
+  });
+
   it('never mutates an exercise linked to historical sessions', async () => {
     db.exerciseLibrary.findFirst.mockResolvedValue({ ...sample, curationStatus: 'approved' });
     db.workoutExercise.count.mockResolvedValue(1);
@@ -339,8 +383,8 @@ describe('issue #394: persistence and tenant-aware curation', () => {
     ]);
     await libraryService.listExerciseRevisions('contract-1', sample.id);
     expect(db.exerciseLibraryRevision.findMany).toHaveBeenCalledWith({
-      where: { contractId: 'contract-1', exerciseId: sample.id },
-      orderBy: { version: 'desc' },
+      where: { contractId: 'contract-1', exercise: { OR: [{ id: sample.id }, { versionRootId: sample.id }] } },
+      orderBy: [{ createdAt: 'desc' }, { version: 'desc' }],
     });
   });
 });
