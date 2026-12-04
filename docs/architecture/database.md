@@ -20,6 +20,12 @@ O projeto usa Prisma para modelagem e acesso ao banco.
 - Nao usar `Promise.all` para fan-out amplo de consultas independentes em telas que tambem disparam varias requisicoes HTTP. Prefira consulta agregada, sequencia controlada ou concorrencia limitada.
 - Esgotamento ou timeout do pool deve retornar HTTP `503` com mensagem segura. Nome de usuario do banco, papel, host, URL e detalhes internos do Prisma ficam somente nos logs da API.
 
+## Salvamento semanal do Workout Builder (#551)
+
+O salvamento `PUT /api/v1/workout/templates/:id/save-week` reconcilia uma semana inteira em uma transacao serializavel. Como a operacao pode incluir multiplos dias, exercicios, series e agrupamentos, somente esse fluxo configura `maxWait: 15000` ms e `timeout: 30000` ms. Os demais comandos conservam o orcamento transacional padrao.
+
+Um timeout de transacao (`P2028`) ou espera de conexao (`P2024`) retorna HTTP 503 com mensagem publica recuperavel, inclusive quando a falha ocorre na consulta multi-tenant do middleware anterior ao handler semanal. Essa classificacao e restrita a `PUT /templates/:id/save-week`: acesso negado permanece 403/404, erros inesperados de escopo permanecem 500 seguro, e os demais endpoints nao mudam sua semantica. O cliente preserva a versao do rascunho; nenhum retry deve remover o controle `baseUpdatedAt` ou sobrescrever edicoes de outra sessao. O autosave da mesma aba processa uma semana por vez para reduzir a disputa pelo pool.
+
 ## Multi-tenant
 
 O `contractId` e a barreira principal entre clientes/contratos. Rotas, services e consultas devem preservar esse filtro.
@@ -272,7 +278,7 @@ linha legada: `approved/legacyGrandfathered=true` conserva status, vídeo e
 referências para leitura histórica, mas não é selecionável para novas aplicações.
 A transição de volta ao catálogo exige curadoria profissional explícita, que
 valida capacidade da taxonomia `PHYSICAL_CAPACITY_TYPES`, categoria, instruções,
-e origem/licença da mídia e marca `legacyGrandfathered=false`. A constraint
+e origem da mídia; a licença é obrigatória somente para mídia licenciada ou de terceiros, dispensada somente quando o valor bruto da origem é exatamente `Própria` (#579), sem normalizar espaços. Campos de mídia vazios usam a mesma definição de whitespace do `trim()` da API. A aprovação marca `legacyGrandfathered=false`. A constraint
 `ExerciseLibrary_approved_curated_guard` é `NOT VALID` para não reprovar dados
 existentes; protege inserções/atualizações futuras de registros `approved`
 não legados, inclusive caminhos SQL, sem backfill fabricado de licença ou revisor.
@@ -289,9 +295,8 @@ apenas a função SQL `issue400_capture_released_exercise_catalog`, usada pelo
 trigger de liberação de treinos. Novos `WorkoutReleasedExerciseSnapshot.catalog`
 congelam, além da URL, os campos `mediaOrigin`, `mediaLicense` e
 `legacyGrandfathered` da liberação. O projetor da API usa a procedência e o
-estado legado registrados no snapshot, não os valores mutáveis do catálogo.
-Não há backfill dos snapshots históricos: vídeos sem prova própria de origem e
-licença ficam ocultos nas respostas, mas a linha histórica permanece íntegra.
+estado legado registrados no snapshot, não os valores mutáveis do catálogo. Campos de procedência não capturados (inclusive autoria) são nulos quando selecionados; estado legado ausente é tratado conservadoramente como legado na resposta, sem modificar o banco (#579, A-006).
+Não há backfill dos snapshots históricos: vídeos sem origem declarada ou, se forem de terceiros, sem licença ficam ocultos nas respostas, mas a linha histórica permanece íntegra. A migration incremental `20261124193000_issue_579_owned_media_approval` conserva as exigências clínicas e de revisão da constraint `ExerciseLibrary_approved_curated_guard`, dispensando apenas a licença na origem canônica `Própria` sem alterar migrations aplicadas.
 A migração #400 já aplicada e seus checksums não são alterados.
 
 O trigger `issue394_exercise_canonical_name_guard` protege novos nomes e
@@ -305,21 +310,24 @@ identidades já presentes como ignoradas em vez de falhar a clonagem.
 
 Uma comparação de `version` dentro da transação evita concorrência silenciosa.
 Legado recebe `legacy_baseline`, sem presumir homologação profissional.
-Importações, novas instalações de padrões e cópias entram como rascunho.
+Importações manuais e cópias entram como rascunho. Somente novas instalações do catálogo canônico do produto entram como aprovadas pelo sistema (`systemDefault=true`), sem revisor profissional.
 O saneamento automático ignora exercícios relacionados a `WorkoutExercise`
 e também exercícios já aprovados por curadoria profissional
-(`approved` com `legacyGrandfathered=false`), mesmo que ainda não tenham
+(`approved`, `legacyGrandfathered=false` e `systemDefault=false`), mesmo que ainda não tenham
 vínculo a treinos. As rotinas de reparo de nomes e preenchimento de metadados
 verificam essa elegibilidade tanto na seleção quanto no UPDATE definitivo (SQL
 ou Prisma), preservando `lastCurationAction='approve'`, revisor e versão.
 Rascunhos e registros legados continuam elegíveis ao saneamento seguro, que
-marca revisões com `system_defaults_repair` e ator nulo. Repares set-based ou Prisma não
-preenchem `videoUrl` em registros já existentes: URLs do catálogo
-não atestam licença para a empresa. A inclusão de mídia requer
-curadoria com origem e autorização; links legados permanecem intactos. UPDATE/DELETE
+marca revisões com `system_defaults_repair` e ator nulo. Repares set-based ou Prisma recuperam `videoUrl` somente em padrões comprovadamente instalados pelo sistema (`systemDefault=true`), sem substituir vídeo existente nem alterar exercícios aplicados. O link de referência não atesta direitos de uso: treinos e projeções operacionais continuam a exigir origem e autorização; links legados permanecem intactos. UPDATE/DELETE
 explícitos de `ExerciseLibraryRevision` são bloqueados enquanto o exercício
 existir; exclusões em cascata de todo o contrato permanecem permitidas.
 
+
+## Versões de conteúdo e proveniência de padrões (#570)
+
+A migration `20261124120000_issue_570_library_content_versions` acrescenta `contentVersion` e `systemDefault` a `ExerciseLibrary`. O gatilho `issue570_exercise_content_version` aumenta a edição editorial somente quando o snapshot dos campos de exercício muda; submit, aprovação, solicitação de ajustes e desativação aumentam exclusivamente `version` para controle otimista, preservando o ledger append-only. O backfill inicial deriva o número editorial dos snapshots já existentes sem criar revisões artificiais. O endpoint de revisões publica as duas dimensões separadas.
+
+A mesma migration ajusta o `CHECK` de aprovação profissional para incluir uma exceção **exclusiva do catálogo padrão do sistema**, identificada por `systemDefault=true` e ação de instalação/aprovação/reparo por sistema. Não atribui revisor, instruções clínicas ou licenças fictícias. A promoção de padrões antigos exige uma revisão inicial `system_defaults_install` e ausência de quaisquer alterações humanas posteriores; cópias, drafts manuais e legados não são promovidos. Os URLs de origem são restaurados apenas quando estavam ausentes e não há vínculo a `WorkoutExercise`, mantendo a sanitização operacional de vídeos sem procedência/licença.
 
 ## Substituições rastreáveis — #404
 
@@ -380,3 +388,8 @@ Snapshots imutáveis anteriores à migration podem não conter a versão do
 catálogo. Nestes casos a substituição registra
 `historico:versao_indisponivel` para a origem, **não** a revisão atual da
 biblioteca. Nenhum backfill ou reescrita de snapshot histórico é permitido.
+
+
+### Identidade e versões de exercícios (#582)
+
+Cada exercício existente mantém seu ID e torna-se raiz da própria identidade; novas versões têm `versionRootId` explícito e o mesmo nome/contrato da raiz. Não há associação automática por nomes nem migração de referências de treinos. A migração incremental `20261126150000_issue_582_exercise_version_identity` limita a família a um rascunho/em revisão e a uma publicação elegível, preserva a unicidade canônica para novas identidades independentes e impede alteração do conteúdo ou identidade de versões substituídas. A aprovação retira a publicação anterior e ativa a candidata na mesma transação, registrando `supersededAt` e mantendo os IDs históricos. `contentVersion` conta mudanças editoriais; `version` continua sendo o token de concorrência por registro. Reinstalações padrão não reescrevem famílias versionadas.

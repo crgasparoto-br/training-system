@@ -960,7 +960,7 @@ revisões e ações administrativas; acesso a `plans` não permite curadoria.
 Cada exercício possui aliases, capacidade, equipamento, grupos musculares principais e
 secundários, padrão de movimento, articulações, lateralidade, dificuldade, etapas de
 instrução, erros comuns, regressões, progressões, alternativas, restrições e alertas.
-Vídeo referenciado exige origem e licença explícitas antes da aprovação.
+Vídeo referenciado exige origem explícita antes da aprovação. Somente a origem canônica `Própria` dispensa licença adicional; `Licenciada` e qualquer outra origem exigem licença ou autorização registrada (#579).
 A aprovação exige nome, categoria, capacidade e instruções; não é homologação clínica.
 O guard PostgreSQL impede que valores `NULL` de capacidade ou de ação da última
 revisão permitam aprovação direta sem os metadados obrigatórios; o histórico
@@ -988,6 +988,23 @@ desativação mantém referência. Edição de aprovado fora do treino retorna a
 `GET /api/v1/library/exercises` retorna apenas aprovados por padrão; `scope=all`
 e histórico de revisões exigem acesso administrativo.
 
+No seletor de exercícios do Workout Builder, Mobilidade, Sessão e Resfriamento
+identificam o local do treino, não um filtro obrigatório de categoria do catálogo.
+O modal inicia com todos os exercícios **operacionalmente elegíveis** do contrato,
+sem impor categoria ou grupo muscular; nome, categoria e grupo são filtros
+explícitos do professor. Falha de consulta é apresentada com opção de retry,
+sem simular lista vazia; lista realmente vazia orienta o professor a conferir a
+curadoria na Biblioteca. Respostas antigas de filtros anteriores são ignoradas.
+Na Biblioteca administrativa, a listagem `scope=all` distingue explicitamente
+`approved/legacyGrandfathered=true` ("Aprovado (legado)", somente histórico)
+de `approved/legacyGrandfathered=false` (liberado para novos treinos), com
+contagens e filtro local de legados. O administrador pode usar "Criar ficha"
+para preparar uma nova versão em rascunho; deve conferir os metadados, enviar
+para revisão e aprovar explicitamente a nova ficha. Esse fluxo nunca transforma
+o registro histórico em elegível nem altera suas prescrições anteriores.
+O modal nunca solicita `scope=all` nem permite selecionar exercícios legados
+não liberados, rascunhos, em revisão ou inativos para novos treinos.
+
 A migração mantém catálogo existente como `approved` e anota snapshot `legacy_baseline`,
 sem fabricar revisor ou assinatura. Apenas os registros anteriores à migração
 recebem esse estado: novas inserções sem `curationStatus` explícito passam a
@@ -1004,7 +1021,7 @@ entre contratos entram em rascunho até revisão. O saneamento automático ignor
 exercícios vinculados a treinos e registra `system_defaults_repair` com ator
 nulo. O saneamento não injeta URL de vídeo em exercícios existentes:
 o catálogo padrão não comprova direito de uso e uma nova mídia depende de
-curadoria explícita com origem e licença; mídias legadas já presentes não são removidas. A busca por aliases é parcial, sem distinção de caixa e isolada por
+curadoria explícita com origem e, exceto para a opção canônica `Própria`, licença ou autorização registrada; mídias legadas já presentes não são removidas. A busca por aliases é parcial, sem distinção de caixa e isolada por
 contrato na biblioteca e na montagem consolidada. Cópias entre contratos
 preservam metadados técnicos, mas não transferem direitos de mídia.
 
@@ -1146,3 +1163,6 @@ não são substituições de exercícios da biblioteca por esse caminho.
 mostrar `historico:versao_indisponivel`. Isso informa que a revisão exata do
 catálogo não foi guardada à época; não é correto substituir a origem por uma
 revisão atual e apresentá-la como evidência histórica.
+
+
+**Versionamento da biblioteca (#582):** revisar um exercício publicado ou legado cria um candidato da mesma identidade e nome. A publicação elegível continua disponível para novos treinos até a aprovação da substituta, e as referências históricas continuam apontando para a versão aplicada. O administrador acompanha a versão em revisão e a vigente; registros legados sem aprovação operacional precisam de curadoria explícita. A instalação de padrões comprovados segue a política de catálogo do sistema (#570). Não associar cópias antigas por nome nem promover mídia sem autorização.

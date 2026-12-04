@@ -127,9 +127,37 @@ describe('capacity exercise operational mapping metadata', () => {
     expect(readPersistedExerciseMapping({ operationalExerciseMapping: legacy })?.exerciseSnapshot.videoUrl).toBe(legacyUrl);
   });
 
+  it.each([
+    { label: 'absent', marker: {}, license: null, allowed: false },
+    { label: 'null', marker: { legacyGrandfathered: null }, license: null, allowed: false },
+    { label: 'invalid', marker: { legacyGrandfathered: 'true' }, license: null, allowed: false },
+    { label: 'legacy', marker: { legacyGrandfathered: true }, license: 'Archive', allowed: false },
+    { label: 'non-legacy', marker: { legacyGrandfathered: false }, license: null, allowed: true },
+    { label: 'licensed old snapshot', marker: {}, license: 'Archive', allowed: true },
+  ])('#579 A-008 resolves historical mapping media without borrowing live rights: $label', async ({ marker, license, allowed }) => {
+    const url = 'https://example.org/historical-mapping';
+    const snapshot = { ...persisted.exerciseSnapshot, videoUrl: url, mediaOrigin: 'Própria', mediaLicense: license, ...marker };
+    const metadata = { operationalExerciseMapping: { ...persisted, exerciseSnapshot: snapshot } };
+    const before = JSON.stringify(metadata);
+    const service = createCapacityExerciseMappingService({
+      capacityTechnicalCatalogItem: { findFirst: jest.fn().mockResolvedValue({
+        id: 'technical-1', code: 'SQUAT', name: 'Agachamento técnico', version: 4, metadata,
+      }) },
+      exerciseLibrary: { findFirst: jest.fn().mockResolvedValue({
+        curationStatus: 'approved', legacyGrandfathered: false, mediaOrigin: 'Própria', mediaLicense: 'Later',
+        videoUrl: 'https://example.org/later', updatedAt: new Date('2026-08-11T15:30:00.000Z'),
+      }) },
+    } as never);
+    const result = await service.resolveMapping('contract-a', 'technical-1');
+    expect(result?.operationalExerciseSnapshot).toEqual({ ...snapshot, videoUrl: allowed ? url : null });
+    expect(JSON.stringify(metadata)).toBe(before);
+  });
+
   it('#394 A-394-018: writes media provenance into new mapping snapshots', async () => {
     const update = jest.fn().mockResolvedValue({});
+    const lock = jest.fn().mockResolvedValue([{ id: 'library-1' }]);
     const transactionClient = {
+      $queryRaw: lock,
       professor: { findFirst: jest.fn().mockResolvedValue({ id: 'professor-1' }) },
       capacityTechnicalCatalogItem: {
         findFirst: jest.fn().mockResolvedValue({
@@ -154,6 +182,8 @@ describe('capacity exercise operational mapping metadata', () => {
       { contractId: 'contract-a', actorProfessorId: 'professor-1' },
       'technical-1', 'library-1', 0
     );
+    expect(lock.mock.calls[0][0].sql).toContain('FOR SHARE');
+    expect(lock.mock.invocationCallOrder[0]).toBeLessThan(update.mock.invocationCallOrder[0]);
     expect(result.operationalExerciseSnapshot).toMatchObject({
       videoUrl: 'https://example.org/company-video',
       mediaOrigin: 'company_production',
@@ -167,7 +197,9 @@ describe('capacity exercise operational mapping metadata', () => {
   it('rejects an operational exercise outside the tenant before persisting the mapping', async () => {
     const update = jest.fn();
     const exerciseFindFirst = jest.fn().mockResolvedValue(null);
+    const lock = jest.fn().mockResolvedValue([]);
     const transactionClient = {
+      $queryRaw: lock,
       professor: { findFirst: jest.fn().mockResolvedValue({ id: 'professor-1' }) },
       capacityTechnicalCatalogItem: {
         findFirst: jest.fn().mockResolvedValue({
@@ -198,9 +230,8 @@ describe('capacity exercise operational mapping metadata', () => {
       code: 'INVALID_INPUT',
       message: 'Exercício operacional inexistente ou fora do contrato',
     });
-    expect(exerciseFindFirst).toHaveBeenCalledWith({
-      where: { id: 'library-from-contract-b', contractId: 'contract-a', curationStatus: 'approved', legacyGrandfathered: false },
-    });
+    expect(lock.mock.calls[0][0].values).toEqual(['library-from-contract-b', 'contract-a']);
+    expect(exerciseFindFirst).not.toHaveBeenCalled();
     expect(update).not.toHaveBeenCalled();
   });
   it('preserves a deactivated mapping snapshot but blocks new operational availability', async () => {

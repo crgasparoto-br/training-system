@@ -53,6 +53,42 @@ const TEXT_FIELDS = [
   { key: 'mediaAuthor', label: 'Autor da mídia' },
 ] as const;
 
+const CURATION_LABELS: Record<string, string> = {
+  create: 'Exercício cadastrado',
+  create_version: 'Versão criada',
+  supersede: 'Versão substituída',
+  edit: 'Conteúdo atualizado',
+  submit: 'Enviado para revisão',
+  approve: 'Aprovação profissional',
+  request_changes: 'Ajustes solicitados',
+  deactivate: 'Desativado',
+  reopen: 'Reaberto como rascunho',
+  import: 'Importado',
+  bootstrap: 'Registro inicial',
+  legacy_baseline: 'Registro histórico',
+  tenant_copy: 'Copiado de outra empresa',
+  system_defaults_install: 'Instalado pelo sistema',
+  system_defaults_approval: 'Aprovado pelo sistema',
+  system_defaults_repair: 'Dados padrão atualizados',
+  system_update: 'Atualização do sistema',
+};
+const CURATION_STATUS_LABELS: Record<string, string> = {
+  draft: 'Rascunho',
+  in_review: 'Em revisão',
+  approved: 'Aprovado',
+  inactive: 'Desativado',
+};
+
+function verifiedHttpsLink(raw: string | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    return url.protocol === 'https:' ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
 interface ExerciseModalProps {
   mode: 'create' | 'edit' | 'view';
   exercise: Exercise | null;
@@ -80,6 +116,17 @@ export default function ExerciseModal({ mode, exercise, onClose, showHistory = f
 
   const isViewMode = mode === 'view';
   const isEditMode = mode === 'edit';
+  const sourceLink = verifiedHttpsLink(formData.videoUrl);
+  const hasAuthorizedMedia = formData.mediaOrigin === 'Própria' ||
+    Boolean(formData.mediaOrigin?.trim() && formData.mediaLicense?.trim());
+  const eventsByVersion = new Map<number, ExerciseRevision[]>();
+  for (const event of [...revisions].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime() || b.version - a.version)) {
+    const number = event.contentVersion ?? 1;
+    const events = eventsByVersion.get(number) ?? [];
+    events.push(event);
+    eventsByVersion.set(number, events);
+  }
+  const editorialVersions = [...eventsByVersion.entries()].sort(([a], [b]) => b - a);
 
   useEffect(() => {
     // Never trim controlled textarea values while the user is typing.
@@ -88,8 +135,8 @@ export default function ExerciseModal({ mode, exercise, onClose, showHistory = f
     ) as Record<ListFieldKey, string>);
     if (exercise) {
       setFormData({
-        name: isCloneForCuration ? `${exercise.name} (nova versão)` : exercise.name,
-        videoUrl: isCloneForCuration ? '' : exercise.videoUrl || '',
+        name: exercise.name,
+        videoUrl: exercise.videoUrl || '',
         loadType: exercise.loadType,
         movementType: exercise.movementType,
         countingType: exercise.countingType,
@@ -112,9 +159,9 @@ export default function ExerciseModal({ mode, exercise, onClose, showHistory = f
         alternatives: exercise.alternatives,
         restrictions: exercise.restrictions,
         alerts: exercise.alerts,
-        mediaOrigin: isCloneForCuration ? '' : exercise.mediaOrigin || '',
-        mediaLicense: isCloneForCuration ? '' : exercise.mediaLicense || '',
-        mediaAuthor: isCloneForCuration ? '' : exercise.mediaAuthor || '',
+        mediaOrigin: isCloneForCuration && exercise.legacyGrandfathered ? '' : exercise.mediaOrigin || '',
+        mediaLicense: isCloneForCuration && exercise.legacyGrandfathered ? '' : exercise.mediaLicense || '',
+        mediaAuthor: isCloneForCuration && exercise.legacyGrandfathered ? '' : exercise.mediaAuthor || '',
       });
     }
   }, [exercise, mode]);
@@ -171,7 +218,9 @@ export default function ExerciseModal({ mode, exercise, onClose, showHistory = f
       setSaving(true);
       setError('');
 
-      if (isEditMode && exercise) {
+      if (isCloneForCuration && exercise) {
+        await libraryService.createExerciseVersion(exercise.id, submittedData, exercise.version);
+      } else if (isEditMode && exercise) {
         await libraryService.updateExercise(exercise.id, submittedData, exercise.version);
       } else {
         await libraryService.createExercise(submittedData);
@@ -222,7 +271,7 @@ export default function ExerciseModal({ mode, exercise, onClose, showHistory = f
         {/* Form */}
         <form onSubmit={handleSubmit} className="p-6 space-y-6">
           {isCloneForCuration && <p className="text-sm text-amber-800">
-            Será criada uma ficha em rascunho, com outro identificador. O exercício original e seus treinos permanecem intactos. Direitos de mídia precisam ser informados novamente.
+            A nova versão mantém o nome e a identidade do exercício. Os treinos antigos permanecem intactos e a versão vigente, se houver, continua disponível até a aprovação. Confirme os direitos da mídia.
           </p>}
           {error && (
             <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg">
@@ -239,7 +288,7 @@ export default function ExerciseModal({ mode, exercise, onClose, showHistory = f
               id="library-exercise-name"
               type="text"
               required
-              disabled={isViewMode}
+              disabled={isViewMode || isCloneForCuration || Boolean(exercise?.versionRootId)}
               className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent disabled:bg-gray-100"
               value={formData.name}
               onChange={(e) => setFormData({ ...formData, name: e.target.value })}
@@ -261,20 +310,32 @@ export default function ExerciseModal({ mode, exercise, onClose, showHistory = f
               className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent disabled:bg-gray-100"
               placeholder="https://www.youtube.com/watch?v=..."
               value={formData.videoUrl}
-              onChange={(e) => setFormData({ ...formData, videoUrl: e.target.value })}
+              onChange={(e) => setFormData({ ...formData, videoUrl: e.target.value, mediaOrigin: '', mediaLicense: '', mediaAuthor: '' })}
             />
             
+            {sourceLink && (
+              <a href={sourceLink} target="_blank" rel="noopener noreferrer"
+                className="mt-2 inline-block text-sm text-blue-700 underline">
+                Abrir link do vídeo
+              </a>
+            )}
+            {formData.videoUrl && (!exercise?.legacyGrandfathered || isCloneForCuration) &&
+              !hasAuthorizedMedia && (
+              <p role="status" className="mt-2 text-sm text-amber-800">
+                Link disponível para curadoria. Informe a origem da mídia e, se for licenciada ou de terceiros, a autorização de uso.
+              </p>
+            )}
             {/* Preview do Vídeo */}
-            {formData.videoUrl && !exercise?.legacyGrandfathered &&
-              Boolean(formData.mediaOrigin?.trim() && formData.mediaLicense?.trim()) && (
+            {formData.videoUrl && (!exercise?.legacyGrandfathered || isCloneForCuration) &&
+              hasAuthorizedMedia && (
               <div className="mt-4">
                 <YouTubeEmbed url={formData.videoUrl} />
               </div>
             )}
             
-            {formData.videoUrl && exercise?.legacyGrandfathered && (
+            {formData.videoUrl && exercise?.legacyGrandfathered && !isCloneForCuration && (
               <p role="status" className="mt-2 text-sm text-amber-800">
-                Mídia legada preservada para o histórico. A prévia será habilitada após curadoria com origem e licença verificadas.
+                Mídia legada preservada para o histórico. A prévia será habilitada após curadoria com origem declarada e, quando aplicável, licença verificada.
               </p>
             )}
             {!formData.videoUrl && (
@@ -424,9 +485,31 @@ export default function ExerciseModal({ mode, exercise, onClose, showHistory = f
               {TEXT_FIELDS.map(({ key, label }) => (
                 <label key={key} className="block text-sm font-medium text-gray-700">
                   {label}
-                  <input type="text" disabled={isViewMode} value={formData[key] || ''}
-                    onChange={e => setFormData(previous => ({ ...previous, [key]: e.target.value }))}
-                    className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 disabled:bg-gray-100" />
+                  {key === 'mediaLicense' && (
+                    <span className="block mt-1 text-xs font-normal text-gray-600">
+                      {formData.mediaOrigin === 'Própria'
+                        ? 'Opcional para mídia própria.'
+                        : 'Obrigatória para mídia licenciada ou de terceiros quando houver vídeo.'}
+                    </span>
+                  )}
+                  {key === 'mediaOrigin' ? (
+                    <>
+                      <select disabled={isViewMode} value={['Própria', 'Licenciada'].includes(formData.mediaOrigin || '') ? formData.mediaOrigin : ''}
+                        onChange={e => setFormData(previous => ({ ...previous, mediaOrigin: e.target.value }))}
+                        className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 disabled:bg-gray-100">
+                        <option value="">Selecione...</option>
+                        <option value="Própria">Própria</option>
+                        <option value="Licenciada">Licenciada</option>
+                      </select>
+                      {formData.mediaOrigin && !['Própria', 'Licenciada'].includes(formData.mediaOrigin) && (
+                        <span className="mt-1 block text-xs text-gray-600">Origem anterior: {formData.mediaOrigin}. {!isViewMode && 'Selecione uma das opções para atualizar.'}</span>
+                      )}
+                    </>
+                  ) : (
+                    <input type="text" disabled={isViewMode} value={formData[key] || ''}
+                      onChange={e => setFormData(previous => ({ ...previous, [key]: e.target.value }))}
+                      className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 disabled:bg-gray-100" />
+                  )}
                 </label>
               ))}
             </div>
@@ -444,23 +527,51 @@ export default function ExerciseModal({ mode, exercise, onClose, showHistory = f
           </section>
 
           {exercise && mode !== 'create' && <section className="rounded-lg border border-gray-200 p-4" aria-label="Estado da curadoria">
-            <h3 className="font-semibold">Curadoria e versão</h3>
-            <p className="text-sm text-gray-600">Situação: {exercise.curationStatus} · Versão: {exercise.version}</p>
-            <p className="text-xs text-gray-500">Autor: {exercise.createdByUserId || 'Legado'} ·
-              Revisor: {exercise.reviewedByUserId || 'Não registrado'} ·
-              Revisão: {exercise.reviewedAt ? new Date(exercise.reviewedAt).toLocaleString('pt-BR') : 'Pendente'}
+            <h3 className="font-semibold">Curadoria e versionamento</h3>
+            <p className="text-sm text-gray-600">
+              Situação: {CURATION_STATUS_LABELS[exercise.curationStatus] ?? 'Não informada'} ·
+              Versão do conteúdo: {exercise.contentVersion ?? 1}
             </p>
+            <p className="text-xs text-gray-600">
+              Autor: {exercise.createdByName || (exercise.systemDefault ? 'Catálogo do sistema' : 'Cadastro anterior')} ·
+              Revisor: {exercise.reviewedByName || (exercise.systemDefault && exercise.curationStatus === 'approved'
+                ? 'Aprovação do sistema' : 'Não registrado')} ·
+              Revisão profissional: {exercise.reviewedAt
+                ? new Date(exercise.reviewedAt).toLocaleString('pt-BR') : 'Não realizada'}
+            </p>
+            {exercise.systemDefault && <p className="mt-1 text-xs text-gray-500">
+              Item do catálogo padrão aprovado automaticamente pelo sistema, sem atribuição de revisão profissional.
+            </p>}
             {historyError && <p role="alert" className="mt-2 text-sm text-red-700">{historyError}</p>}
             {showHistory && <details className="mt-2">
-              <summary className="cursor-pointer text-sm font-medium text-blue-700">Ver histórico de versões</summary>
+              <summary className="cursor-pointer text-sm font-medium text-blue-700">
+                Ver versões do conteúdo e atividades
+              </summary>
               {revisions.length === 0
-                ? <p className="mt-2 text-sm text-gray-500">Nenhuma revisão encontrada.</p>
-                : <ol className="mt-2 space-y-2 text-sm">
-                  {revisions.map(revision => <li key={revision.id} className="border-b py-2">
-                    Versão {revision.version} · {revision.action} · {new Date(revision.createdAt).toLocaleString('pt-BR')}
-                    <div className="text-xs text-gray-600">Responsável: {revision.actorUserId || 'Importação legada'}</div>
-                  </li>)}
-                </ol>}
+                ? <p className="mt-2 text-sm text-gray-500">Nenhum evento registrado.</p>
+                : <>
+                  <h4 className="mt-3 text-sm font-semibold">Versões do conteúdo</h4>
+                  <ol className="mt-1 space-y-1 text-sm">
+                    {editorialVersions.map(([number, events]) => {
+                      const revision = events[events.length - 1];
+                      return <li key={number} className="border-b py-2">
+                        <div className="font-medium">Versão {number} · {new Date(revision.createdAt).toLocaleString('pt-BR')}</div>
+                        <div className="text-xs text-gray-600">Responsável: {revision.actorName || 'Não identificado'}</div>
+                        <details className="mt-2 ml-3 border-l border-gray-200 pl-3">
+                          <summary className="cursor-pointer text-sm font-medium text-blue-700 rounded focus-visible:ring-2 focus-visible:ring-ring">
+                            Atividades da curadoria — versão {number} ({events.length})
+                          </summary>
+                          <ol className="mt-1 space-y-1 text-sm" aria-label={`Atividades da versão ${number}`}>
+                            {events.map(event => <li key={event.id} className="py-2">
+                              {CURATION_LABELS[event.action] || 'Atividade registrada'} · {new Date(event.createdAt).toLocaleString('pt-BR')}
+                              <div className="text-xs text-gray-600">Responsável: {event.actorName || 'Não identificado'}</div>
+                            </li>)}
+                          </ol>
+                        </details>
+                      </li>;
+                    })}
+                  </ol>
+                </>}
             </details>}
           </section>}
 

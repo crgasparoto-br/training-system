@@ -4,7 +4,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PrismaClient } from '@prisma/client';
+import { createCapacityExerciseMappingService } from '../capacity-prescriptions/capacity-exercise-mapping.service.js';
 import { libraryService } from '../library/library.service.js';
+import { workoutService } from '../workout/workout.service.js';
 import { assertApprovedWorkoutExerciseIds } from '../workout/workout-planning.helpers.js';
 import {
   PRODUCT_ASSESSMENT_TYPES,
@@ -71,9 +73,13 @@ describeDatabase('installContractDefaults database integration', () => {
       loadProductExerciseDefaults().length
     );
     expect(await prisma.exerciseLibrary.count({
-      where: { contractId: target.id, curationStatus: 'draft', legacyGrandfathered: false },
+      where: { contractId: target.id, curationStatus: 'approved', systemDefault: true, legacyGrandfathered: false },
     })).toBe(loadProductExerciseDefaults().length);
-    expect(await libraryService.listExercises(target.id)).toEqual([]);
+    const official = await libraryService.listExercises(target.id);
+    expect(official).toHaveLength(loadProductExerciseDefaults().length);
+    expect(official.find((entry) => entry.videoUrl)).toBeUndefined(); // unlicensed source URL is admin-only
+    const adminCatalog = await libraryService.listExercises(target.id, { scope: 'all' });
+    expect(adminCatalog.some((entry) => Boolean(entry.videoUrl))).toBe(true);
     const first = await prisma.exerciseLibrary.findFirstOrThrow({ where: { contractId: target.id } });
     const revision = await prisma.exerciseLibraryRevision.findFirstOrThrow({
       where: { exerciseId: first.id, version: 1, action: 'system_defaults_install' },
@@ -94,6 +100,248 @@ describeDatabase('installContractDefaults database integration', () => {
       .map((entry) => entry.id)).toContain(first.id);
     expect(await libraryService.listExercises('unknown-foreign-contract', { search: 'xyZZy' }))
       .toEqual([]);
+  });
+
+
+  it('#582: regularizes the same identity and keeps publication eligible during concurrent review', async () => {
+    const database = new URL(process.env.DATABASE_URL ?? '');
+    if (!['localhost', '127.0.0.1'].includes(database.hostname) || database.pathname !== '/training_system_test') {
+      throw new Error('#582 historical release requires the disposable localhost training_system_test service');
+    }
+    // Released exercise rows are deliberately undeletable. As other release
+    // integrations do, leave this unique fixture for the disposable CI DB
+    // lifecycle, rather than attempting to bypass the production guard.
+    const target = await prisma.companyContract.create({
+      data: { type: 'academy', document: `issue582-${randomUUID()}`, name: 'Exercise versions' },
+    });
+    const option = await prisma.collaboratorFunctionOption.create({
+      data: { contractId: target.id, name: 'Administrativo', code: `admin-${randomUUID()}` },
+    });
+    const user = await prisma.user.create({
+      data: { email: `issue582-${randomUUID()}@example.com`, type: 'professor', passwordHash: 'test-only' },
+    });
+    const professor = await prisma.professor.create({
+      data: { contractId: target.id, userId: user.id, collaboratorFunctionId: option.id, role: 'master' },
+    });
+    const root = await prisma.exerciseLibrary.create({ data: {
+      contractId: target.id, name: 'Mobilidade de Quadril - Iliopsoas', category: 'MOBILIDADE',
+      capacity: 'flexibility', instructions: ['Preparar o movimento'],
+      curationStatus: 'approved', systemDefault: true, lastCurationAction: 'system_defaults_install',
+    } });
+    const technical = await prisma.capacityTechnicalCatalogItem.create({ data: {
+      id: randomUUID(), contractId: target.id, category: 'exercise',
+      code: 'issue-582-mapping', name: 'Movimento técnico', createdByProfessorId: professor.id,
+    } });
+    const context = { contractId: target.id, actorProfessorId: professor.id };
+    let lockObserved = 0;
+    const probeClient = prisma.$extends({
+      query: {
+        capacityTechnicalCatalogItem: {
+          async update({ args, query }) {
+            // Independent database session, before the actual mapping write.
+            // NOWAIT gives a deterministic proof, not timing-based sleep/polling.
+            await expect(concurrentPrisma.$queryRaw`
+              SELECT "id" FROM "ExerciseLibrary"
+              WHERE "id" = ${root.id} AND "contractId" = ${target.id}
+              FOR UPDATE NOWAIT
+            `).rejects.toMatchObject({ code: 'P2010', meta: { code: '55P03' } });
+            lockObserved++;
+            return query(args);
+          },
+        },
+      },
+    });
+    const mappingWithProbe = createCapacityExerciseMappingService(probeClient as unknown as PrismaClient);
+    await expect(mappingWithProbe.setMapping(context, technical.id, root.id, 0))
+      .resolves.toMatchObject({ exerciseLibraryId: root.id, mappingRevision: 1 });
+    expect(lockObserved).toBe(1);
+    const aluno = await prisma.aluno.create({ data: { contractId: target.id, professorId: professor.id } });
+    const plan = await prisma.trainingPlan.create({ data: {
+      professorId: professor.id, alunoId: aluno.id, name: 'Plano sintético de histórico',
+      startDate: new Date('2026-12-01T00:00:00.000Z'), endDate: new Date('2026-12-31T00:00:00.000Z'),
+    } });
+    const makeDay = async (weekNumber: number) => {
+      const date = new Date(Date.UTC(2026, 11, weekNumber === 1 ? 7 : 14));
+      const template = await prisma.workoutTemplate.create({ data: {
+        planId: plan.id, mesocycleNumber: 1, weekNumber, weekStartDate: date,
+      } });
+      const day = await prisma.workoutDay.create({ data: { templateId: template.id, dayOfWeek: 1, workoutDate: date } });
+      return { template, day };
+    };
+    const historical = await makeDay(1);
+    const planned = await makeDay(2);
+    const input = { workoutDayId: historical.day.id, exerciseId: root.id,
+      section: 'principal', exerciseOrder: 1 };
+    const oldWorkout = await workoutService.addExerciseToDay(input, target.id);
+    await expect(workoutService.releaseTemplate(historical.template.id, target.id))
+      .resolves.toMatchObject({ released: true });
+    const readHistory = () => prisma.workoutExercise.findUniqueOrThrow({
+      where: { id: oldWorkout.id }, include: { releasedCatalog: true },
+    });
+    const frozenWorkout = await readHistory();
+    expect(frozenWorkout.exerciseId).toBe(root.id);
+    expect(frozenWorkout.releasedCatalog).not.toBeNull();
+    const executionDate = new Date('2026-12-07T12:00:00.000Z');
+    const oldExecution = await workoutService.recordExecution({
+      workoutExerciseId: oldWorkout.id, alunoId: aluno.id, executionDate, repsCompleted: 6, loadUsed: 4,
+    });
+    const oldProgressKey = { alunoId: aluno.id, exerciseId: root.id };
+    const oldProgress = await prisma.alunoExerciseProgress.findUniqueOrThrow({
+      where: { alunoId_exerciseId: oldProgressKey },
+    });
+    expect(oldProgress).toMatchObject({ lastLoad: 4, maxLoad: 4 });
+    const results = await Promise.allSettled([
+      libraryService.createExerciseVersion(target.id, root.id, { notes: 'Nova orientação' }, root.version, user.id),
+      libraryService.createExerciseVersion(target.id, root.id, { notes: 'Candidato concorrente' }, root.version, user.id),
+    ]);
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter(result => result.status === 'rejected')).toHaveLength(1);
+    const candidate = await prisma.exerciseLibrary.findFirstOrThrow({ where: { contractId: target.id, versionRootId: root.id } });
+    expect(candidate).toMatchObject({ name: root.name, curationStatus: 'draft', contentVersion: root.contentVersion + 1 });
+    await expect(prisma.exerciseLibraryVersionProvenance.findUniqueOrThrow({ where: { candidateId: candidate.id } }))
+      .resolves.toEqual({ candidateId: candidate.id, sourceId: root.id, sourceExpectedVersion: root.version });
+    expect((await libraryService.listExercises(target.id)).map(row => row.id)).toEqual([root.id]);
+    expect(await libraryService.listExercises(target.id, { scope: 'all' })).toEqual([
+      expect.objectContaining({ id: candidate.id, activeVersion: expect.objectContaining({ id: root.id }) }),
+    ]);
+    await expect(libraryService.createExerciseVersion('foreign-contract', root.id, {}, root.version, user.id))
+      .rejects.toMatchObject({ kind: 'forbidden' });
+    const review = await libraryService.reviewExercise(target.id, candidate.id, candidate.version, 'submit', user.id);
+    const returned = await libraryService.reviewExercise(target.id, candidate.id, review.version, 'request_changes', user.id);
+    expect(returned.contentVersion).toBe(candidate.contentVersion);
+    expect((await libraryService.listExercises(target.id)).map(row => row.id)).toEqual([root.id]);
+    const pending = await libraryService.reviewExercise(target.id, candidate.id, returned.version, 'submit', user.id);
+    const published = await libraryService.reviewExercise(target.id, candidate.id, pending.version, 'approve', user.id);
+    expect(published.contentVersion).toBe(candidate.contentVersion);
+    const official = await libraryService.listExercises(target.id);
+    expect(official.map(row => row.id)).toEqual([candidate.id]);
+    const progress = await libraryService.getExerciseById(target.id, candidate.id, true);
+    for (const publicRow of [published, official[0], progress]) {
+      expect(publicRow).not.toBeNull();
+      expect(publicRow).not.toHaveProperty('versionProvenance');
+      expect(publicRow).not.toHaveProperty('versionProvenanceUses');
+      expect(publicRow).not.toHaveProperty('sourceId');
+      expect(publicRow).not.toHaveProperty('sourceExpectedVersion');
+    }
+    const mapping = createCapacityExerciseMappingService(prisma);
+    // If publication wins first, the retired ID cannot be applied again.
+    await expect(mapping.setMapping(context, technical.id, root.id, 1))
+      .rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(mapping.resolveMapping(target.id, technical.id))
+      .resolves.toMatchObject({ exerciseLibraryId: root.id, mappingRevision: 1, currentExerciseAvailable: false });
+    await expect(mapping.setMapping(context, technical.id, candidate.id, 1))
+      .resolves.toMatchObject({ exerciseLibraryId: candidate.id, mappingRevision: 2 });
+    await expect(readHistory()).resolves.toEqual(frozenWorkout);
+    await expect(workoutService.releaseTemplate(historical.template.id, target.id))
+      .resolves.toMatchObject({ released: true });
+    await expect(workoutService.addExerciseToDay({ ...input, workoutDayId: planned.day.id }, target.id))
+      .rejects.toMatchObject({ code: 'INVALID_RESISTANCE_STRUCTURE' });
+    const newWorkout = await workoutService.addExerciseToDay({
+      ...input, workoutDayId: planned.day.id, exerciseId: candidate.id,
+    }, target.id);
+    expect(newWorkout.exerciseId).toBe(candidate.id);
+    expect(newWorkout.id).not.toBe(oldWorkout.id);
+    await expect(readHistory()).resolves.toEqual(frozenWorkout);
+    await expect(workoutService.releaseTemplate(planned.template.id, target.id)).resolves.toMatchObject({ released: true });
+    const newExecution = await workoutService.recordExecution({
+      workoutExerciseId: newWorkout.id, alunoId: aluno.id,
+      executionDate: new Date('2026-12-14T12:00:00.000Z'), repsCompleted: 8, loadUsed: 7,
+    });
+    const executions = await workoutService.getExecutionsByAluno(aluno.id,
+      new Date('2026-12-01T00:00:00.000Z'), new Date('2026-12-31T23:59:59.999Z'));
+    for (const execution of executions) {
+      expect(execution.workoutExercise.exercise).not.toHaveProperty('versionProvenance');
+      expect(execution.workoutExercise.exercise).not.toHaveProperty('sourceId');
+      expect(execution.workoutExercise.exercise).not.toHaveProperty('sourceExpectedVersion');
+    }
+    expect(executions).toEqual([
+      expect.objectContaining({ id: newExecution.id, workoutExerciseId: newWorkout.id, repsCompleted: 8, loadUsed: 7,
+        workoutExercise: expect.objectContaining({ exerciseId: candidate.id }) }),
+      expect.objectContaining({ id: oldExecution.id, workoutExerciseId: oldWorkout.id, repsCompleted: 6, loadUsed: 4,
+        workoutExercise: expect.objectContaining({ exerciseId: root.id,
+          exercise: expect.objectContaining({ name: root.name, notes: root.notes }) }) }),
+    ]);
+    await expect(prisma.alunoExerciseProgress.findUniqueOrThrow({
+      where: { alunoId_exerciseId: oldProgressKey },
+    })).resolves.toEqual(oldProgress);
+    await expect(prisma.alunoExerciseProgress.findUniqueOrThrow({
+      where: { alunoId_exerciseId: { alunoId: aluno.id, exerciseId: candidate.id } },
+    })).resolves.toMatchObject({ lastLoad: 7, maxLoad: 7 });
+    const previous = await prisma.exerciseLibrary.findUniqueOrThrow({ where: { id: root.id } });
+    expect(previous).toMatchObject({ name: root.name, notes: root.notes, curationStatus: 'inactive' });
+    expect(previous.supersededAt).not.toBeNull();
+    const history = await libraryService.listExerciseRevisions(target.id, candidate.id);
+    for (const event of history) {
+      expect(event.snapshot).not.toHaveProperty('sourceId');
+      expect(event.snapshot).not.toHaveProperty('sourceExpectedVersion');
+      expect(event.snapshot).not.toHaveProperty('versionProvenance');
+    }
+    expect(history.some(event => event.exerciseId === root.id && event.action === 'supersede')).toBe(true);
+    expect(history.some(event => event.exerciseId === candidate.id && event.action === 'approve')).toBe(true);
+    await installContractDefaults(target.id);
+    await installContractDefaults(target.id);
+    expect(await prisma.exerciseLibrary.findUniqueOrThrow({ where: { id: candidate.id } })).toEqual(published);
+    expect(await prisma.exerciseLibrary.findUniqueOrThrow({ where: { id: root.id } })).toEqual(previous);
+  });
+
+  it('#570: editorial version is unchanged by curation, and advances only when content changes', async () => {
+    const target = await prisma.companyContract.create({
+      data: { type: 'academy', document: `issue570-version-${randomUUID()}`, name: 'Version semantics' },
+    });
+    targetContractId = target.id;
+    const initial = await prisma.exerciseLibrary.create({
+      data: { contractId: target.id, name: 'Movimento demonstrativo #570', curationStatus: 'draft' },
+    });
+    expect(initial).toMatchObject({ version: 1, contentVersion: 1 });
+    const submitted = await prisma.exerciseLibrary.update({
+      where: { id: initial.id }, data: { curationStatus: 'in_review', lastCurationAction: 'submit' },
+    });
+    expect(submitted).toMatchObject({ version: 2, contentVersion: 1 });
+    const edited = await prisma.exerciseLibrary.update({
+      where: { id: initial.id }, data: {
+        curationStatus: 'draft', notes: 'Orientação diferente', lastCurationAction: 'edit',
+      },
+    });
+    expect(edited).toMatchObject({ version: 3, contentVersion: 2 });
+    const identical = await prisma.exerciseLibrary.update({
+      where: { id: initial.id }, data: { curationStatus: 'in_review', lastCurationAction: 'submit' },
+    });
+    expect(identical).toMatchObject({ version: 4, contentVersion: 2 });
+    const revisionRows = await prisma.exerciseLibraryRevision.findMany({
+      where: { exerciseId: initial.id }, orderBy: { version: 'desc' },
+    });
+    expect(revisionRows).toHaveLength(4);
+    const decorated = await libraryService.listExerciseRevisions(target.id, initial.id);
+    expect(decorated.map((event) => event.contentVersion)).toEqual([2, 2, 1, 1]);
+  });
+
+  it('#570: only proven system defaults receive repaired video links, without touching a professionally approved exercise', async () => {
+    const target = await prisma.companyContract.create({
+      data: { type: 'academy', document: `issue570-video-${randomUUID()}`, name: 'Source video repair' },
+    });
+    targetContractId = target.id;
+    const canonical = loadProductExerciseDefaults().find((row) => row.name === 'Abdominal Bicicleta');
+    expect(canonical?.videoUrl).toBeTruthy();
+    const managed = await prisma.exerciseLibrary.create({ data: {
+      contractId: target.id, name: canonical!.name, curationStatus: 'approved',
+      systemDefault: true, lastCurationAction: 'system_defaults_install', videoUrl: null,
+    } });
+    const initialEditorialVersion = managed.contentVersion;
+    const other = await prisma.exerciseLibrary.create({ data: {
+      contractId: target.id, name: 'Exercício próprio do professor', curationStatus: 'draft',
+      videoUrl: null, systemDefault: false,
+    } });
+    await installContractDefaults(target.id, prisma);
+    const repaired = await prisma.exerciseLibrary.findUniqueOrThrow({ where: { id: managed.id } });
+    expect(repaired).toMatchObject({
+      videoUrl: canonical!.videoUrl, curationStatus: 'approved', systemDefault: true,
+      contentVersion: initialEditorialVersion + 1,
+    });
+    expect(await prisma.exerciseLibrary.findUniqueOrThrow({ where: { id: other.id } }))
+      .toMatchObject({ curationStatus: 'draft', videoUrl: null, systemDefault: false });
+    await installContractDefaults(target.id, prisma);
+    expect(await prisma.exerciseLibrary.findUniqueOrThrow({ where: { id: managed.id } }))
+      .toMatchObject({ contentVersion: repaired.contentVersion, videoUrl: repaired.videoUrl });
   });
 
   it('#394 A-394-006: reuses a case/whitespace variant in PostgreSQL without a duplicate or media backfill', async () => {

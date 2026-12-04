@@ -264,7 +264,7 @@ no contrato retorna HTTP 409, inclusive sob concorrência.
 retorna a rascunho e responde 409 para concorrência ou item já usado em treino.
 `POST /exercises/:id/curation` recebe `{action,expectedVersion}` com `submit`,
 `approve`, `request_changes`, `deactivate` ou `reopen`.
-`GET /exercises/:id/revisions` devolve versões ao administrador do contrato.
+`GET /exercises/:id/revisions` devolve eventos imutáveis ao administrador do contrato, com `contentVersion` editorial e `actorName` resolvido somente entre colaboradores do mesmo contrato. `version` permanece o contador técnico de `expectedVersion`; ações de curadoria não geram nova versão editorial. A listagem/detalhe administrativo também fornece `createdByName` e `reviewedByName`, com fallback sem IDs internos.
 No Workout Builder, `save-week`, `PUT /days/:id/resistance-exercises` e
 `POST /exercises` verificam exercícios novos `approved` e curados (não legados) na transação, no mesmo
 contrato do aluno. Linhas já vinculadas não são removidas nem exigem nova
@@ -281,18 +281,36 @@ e edição aceita apenas `resisted`, `flexibility`, `cyclic` ou `balance` (HTTP 
 para valores arbitrários); a aprovação também confere o enum canônico.
 Registros legados continuam consultáveis na visão administrativa e no histórico
 dos treinos, mas são excluídos da seleção, cópia, substituição e liberação
-operacional até a aprovação profissional explícita. Vídeos sem origem/licença
-comprovadas não são reproduzidos pelas projeções históricas nem retornados nos
-campos de mídia dos endpoints de progresso do aluno. A projeção dos registros
+operacional até a aprovação profissional explícita. Vídeos sem origem declarada ou, quando licenciados/de terceiros, sem
+autorização registrada não são reproduzidos pelas projeções históricas nem retornados nos
+campos de mídia dos endpoints de progresso do aluno. A origem canônica `Própria`
+dispensa licença adicional somente quando o valor bruto é exatamente `Própria`, após curadoria explícita (#579). Origens com espaços adicionais não são convertidas; exigem autorização registrada. As relações vivas (inclusive progresso) só divulgam vídeo quando `curationStatus=approved` e `legacyGrandfathered=false`; snapshots de liberação usam exclusivamente a procedência capturada. A projeção dos registros
 de progresso remove apenas o link operacional não verificado e preserva os
 valores e o catálogo originais no banco; a listagem restringe também a relação
 do exercício ao mesmo contrato. Os links originais continuam persistidos.
-Novas instalações de padrões geram rascunhos;
- novas instalações de padrões geram rascunhos. Cópias entre
-contratos não transferem automaticamente URLs/licenças de mídia.
+Novas instalações do catálogo canônico são aprovadas automaticamente **pelo sistema**, com `systemDefault=true`, sem inventar um profissional revisor. Registros anteriormente instalados pelo sistema e sem alteração humana são promovidos com procedência auditável; exercícios manuais e copiados entre contratos continuam como rascunhos. URLs canônicas dos padrões podem ser consultadas pelo master, mas são omitidas em respostas operacionais enquanto não houver origem declarada e, quando a mídia não for `Própria`, licença verificada. Cópias entre contratos não transferem automaticamente URLs/licenças de mídia.
 
 A-021: GET /executions/aluno usa o catálogo imutável de liberação e omite
 releasedCatalog interno da resposta; URLs de mídia sem direitos documentados
 na liberação são ocultas mesmo que o catálogo seja licenciado mais tarde.
-PUT /workout/days/:id/resistance-exercises e PUT /workout/exercises/:id
-sanitizam vídeo de registros legados antes de responder, sem alterar o banco.
+A projeção é feita uma única vez no serviço de histórico; a rota não reaplica
+status vivo a snapshots de liberação. Vídeos autorizados na liberação continuam
+visíveis após edição, revisão ou inativação do exercício (#579, A-003).
+GET /consolidated-prescriptions/alunos/:alunoId/operational-exercises aplica a
+mesma proteção de mídia viva antes de responder, inclusive para padrões do sistema
+sem procedência; os campos internos de curadoria não ampliam o contrato da resposta (#579, A-004).
+POST /workout/exercises, PUT /workout/days/:id/resistance-exercises e
+PUT /workout/exercises/:id aplicam o mesmo filtro de mídia viva antes de responder,
+sem alterar o banco. Em leituras liberadas, origem, licença e autoria não capturadas
+são retornadas como `null` quando selecionadas; estado legado ausente é tratado
+conservadoramente como legado apenas na projeção (#579, A-005/A-006).
+Nos snapshots operacionais de mapeamento, preparação e substituição, a dispensa
+de licença exige `legacyGrandfathered=false` booleano no próprio registro.
+A ausência ou invalidade do marcador não concede direitos novos; a origem e
+a licença já registradas em snapshots antigos permanecem válidas quando não
+houver marcador explicitamente legado (`true`). Não se regrava o histórico (#579, A-008).
+
+
+### Versionamento da biblioteca (#582)
+
+`POST /library/exercises/:id/versions` (administrador do contrato) recebe os campos editoriais opcionais e `expectedVersion` da origem aprovada/inativa. Cria um rascunho da mesma identidade sem alterar a publicação ou treinos. `PUT` edita o candidato; envio e aprovação usam o endpoint de curadoria existente. A publicação anterior é substituída atomicamente somente após aprovação. A listagem administrativa reúne versões da mesma identidade e informa `activeVersion` quando existe publicação paralela; a operacional seleciona apenas aprovações elegíveis. O histórico de revisões é da família, com ID do registro de cada evento. A criação independente conserva a restrição de nomes, e mídia sem origem/licença não se torna elegível por uma cópia.

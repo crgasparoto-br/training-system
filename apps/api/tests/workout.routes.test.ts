@@ -288,6 +288,7 @@ describe('Issue #399 - route protection and contract isolation', () => {
       workoutDayId: 'day-1', exerciseId: 'other-contract-exercise',
     });
     expect(response.status).toBe(404);
+    expect(workoutService.addExercise).not.toHaveBeenCalled();
   });
 
   it('routes a complete weekly snapshot through the atomic save command', async () => {
@@ -320,6 +321,95 @@ describe('Issue #399 - route protection and contract isolation', () => {
     });
     expect(unknownSection.status).toBe(400);
     expect(workoutService.saveTemplateWeek).not.toHaveBeenCalled();
+  });
+});
+
+describe('#551 - erro recuperável no salvamento semanal', () => {
+  const app = express();
+  app.use(express.json());
+  app.use('/workout', workoutRouter);
+  beforeEach(() => jest.clearAllMocks());
+
+  it.each(['P2028', 'P2024'])('retorna 503 seguro para timeout transacional %s', async (code) => {
+    (workoutService.saveTemplateWeek as jest.Mock).mockRejectedValueOnce(
+      Object.assign(new Error('postgres://private-host password=secret'), { code }),
+    );
+    const response = await request(app).put('/workout/templates/template-1/save-week').send({ template: {} });
+    expect(response.status).toBe(503);
+    expect(response.body).toEqual({
+      code: 'WORKOUT_SAVE_TEMPORARILY_UNAVAILABLE',
+      error: 'O salvamento demorou mais do que o esperado. Seu rascunho foi preservado; tente novamente.',
+    });
+    expect(JSON.stringify(response.body)).not.toMatch(/postgres|password|secret/);
+  });
+
+  it.each(['P2024', 'P2028'])('retorna 503 seguro quando o middleware de escopo sofre %s', async (code) => {
+    (prismaRuntimeClient.workoutTemplate.findFirst as jest.Mock).mockRejectedValueOnce(
+      Object.assign(new Error('postgres://private-host SQL password=secret'), { code }),
+    );
+    const response = await request(app).put('/workout/templates/template-1/save-week').send({ template: {} });
+    expect(response.status).toBe(503);
+    expect(response.body).toEqual({
+      code: 'WORKOUT_SAVE_TEMPORARILY_UNAVAILABLE',
+      error: 'O salvamento demorou mais do que o esperado. Seu rascunho foi preservado; tente novamente.',
+    });
+    expect(JSON.stringify(response.body)).not.toMatch(/postgres|private-host|SQL|password|secret/);
+    expect(prismaRuntimeClient.workoutTemplate.findFirst).toHaveBeenCalledWith({
+      where: { id: 'template-1', plan: { aluno: { contractId: 'contract-test' } } },
+      select: { id: true },
+    });
+    expect(workoutService.saveTemplateWeek).not.toHaveBeenCalled();
+  });
+
+  it('não permite salvar template fora do contrato durante a validação de escopo', async () => {
+    (prismaRuntimeClient.workoutTemplate.findFirst as jest.Mock).mockResolvedValueOnce(null);
+    const response = await request(app).put('/workout/templates/template-1/save-week').send({ template: {} });
+    expect(response.status).toBe(404);
+    expect(response.body.code).toBe('RESISTANCE_DAY_NOT_FOUND');
+    expect(workoutService.saveTemplateWeek).not.toHaveBeenCalled();
+  });
+
+  it('não transforma falha de escopo em 503 fora da rota semanal', async () => {
+    (prismaRuntimeClient.workoutTemplate.findFirst as jest.Mock).mockRejectedValueOnce(
+      Object.assign(new Error('postgres://private-host password=secret'), { code: 'P2024' }),
+    );
+    const response = await request(app).get('/workout/templates/template-1');
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({
+      code: 'WORKOUT_SCOPE_CHECK_FAILED',
+      error: 'Não foi possível verificar o acesso.',
+    });
+    expect(JSON.stringify(response.body)).not.toMatch(/postgres|password|secret/);
+    expect(workoutService.getTemplateById).not.toHaveBeenCalled();
+  });
+
+  it('não expõe erro inesperado da checagem de escopo nem chama o serviço', async () => {
+    (prismaRuntimeClient.workoutTemplate.findFirst as jest.Mock).mockRejectedValueOnce(
+      new Error('SQL credentials=secret'),
+    );
+    const response = await request(app).put('/workout/templates/template-1/save-week').send({ template: {} });
+    expect(response.status).toBe(500);
+    expect(response.body.code).toBe('WORKOUT_SCOPE_CHECK_FAILED');
+    expect(JSON.stringify(response.body)).not.toMatch(/SQL|secret/);
+    expect(workoutService.saveTemplateWeek).not.toHaveBeenCalled();
+  });
+
+  it('mantém o conflito genuíno como HTTP 409, sem alterar o estado', async () => {
+    (workoutService.saveTemplateWeek as jest.Mock).mockRejectedValueOnce(
+      Object.assign(new Error('conflict'), { code: 'WORKOUT_PLANNING_VERSION_CONFLICT' }),
+    );
+    const response = await request(app).put('/workout/templates/template-1/save-week')
+      .send({ baseUpdatedAt: '2026-11-18T12:00:00.000Z' });
+    expect(response.status).toBe(409);
+    expect(response.body.code).toBe('WORKOUT_PLANNING_VERSION_CONFLICT');
+  });
+
+  it('não expõe erros internos não classificados', async () => {
+    (workoutService.saveTemplateWeek as jest.Mock).mockRejectedValueOnce(new Error('SQL credentials=secret'));
+    const response = await request(app).put('/workout/templates/template-1/save-week').send({ template: {} });
+    expect(response.status).toBe(500);
+    expect(response.body.code).toBe('WORKOUT_OPERATION_FAILED');
+    expect(JSON.stringify(response.body)).not.toMatch(/SQL|secret/);
   });
 });
 
@@ -756,14 +846,28 @@ describe('#394 A-021: exercise write responses sanitize historical media', () =>
   const input = { workoutDayId: 'day-1', exerciseId: 'exercise-1', section: 'sessao', exerciseOrder: 1 };
 
   it.each([
-    { name: 'legacy URL', legacyGrandfathered: true, mediaOrigin: 'Old', mediaLicense: 'Old', result: null },
-    { name: 'missing license', legacyGrandfathered: false, mediaOrigin: 'Third party', mediaLicense: null, result: null },
-    { name: 'licensed media', legacyGrandfathered: false, mediaOrigin: 'Original', mediaLicense: 'License', result: 'https://example.org/video' },
-  ])('filters $name on both PUT endpoints without modifying the service object', async ({ legacyGrandfathered, mediaOrigin, mediaLicense, result }) => {
+    { name: 'system default without rights', curationStatus: 'approved', legacyGrandfathered: false, mediaOrigin: null, mediaLicense: null, result: null },
+    { name: 'noncanonical own origin', curationStatus: 'approved', legacyGrandfathered: false, mediaOrigin: 'Própria ', mediaLicense: null, result: null },
+    { name: 'legacy URL', curationStatus: 'approved', legacyGrandfathered: true, mediaOrigin: 'Old', mediaLicense: 'Old', result: null },
+    { name: 'missing license', curationStatus: 'approved', legacyGrandfathered: false, mediaOrigin: 'Third party', mediaLicense: null, result: null },
+    { name: 'licensed media', curationStatus: 'approved', legacyGrandfathered: false, mediaOrigin: 'Original', mediaLicense: 'License', result: 'https://example.org/video' },
+    { name: 'draft owned media', curationStatus: 'draft', legacyGrandfathered: false, mediaOrigin: 'Própria', mediaLicense: null, result: null },
+    { name: 'approved owned media', curationStatus: 'approved', legacyGrandfathered: false, mediaOrigin: 'Própria', mediaLicense: null, result: 'https://example.org/video' },
+  ])('filters $name on POST and both PUT endpoints without modifying the service object', async ({ curationStatus, legacyGrandfathered, mediaOrigin, mediaLicense, result }) => {
     const row = { id: 'row-1', sets: 3, exercise: {
       name: 'Exercise', videoUrl: 'https://example.org/video',
-      legacyGrandfathered, mediaOrigin, mediaLicense,
+      curationStatus, legacyGrandfathered, mediaOrigin, mediaLicense,
     } };
+    (workoutService.addExercise as jest.Mock).mockResolvedValueOnce(row);
+    const createResponse = await request(app).post('/workout/exercises').send(input);
+    expect(createResponse.status).toBe(201);
+    expect(createResponse.body).toEqual({ ...row, exercise: { ...row.exercise, videoUrl: result } });
+    expect(workoutService.addExercise).toHaveBeenCalledWith(input, 'contract-test');
+    expect(prismaRuntimeClient.exerciseLibrary.findFirst).toHaveBeenCalledWith({
+      where: { id: input.exerciseId, contractId: 'contract-test',
+        curationStatus: 'approved', legacyGrandfathered: false }, select: { id: true },
+    });
+
     (workoutService.replaceDayResistanceExercises as jest.Mock).mockResolvedValueOnce([row]);
     const replaceResponse = await request(app).put('/workout/days/day-1/resistance-exercises')
       .send({ exercises: [input] });

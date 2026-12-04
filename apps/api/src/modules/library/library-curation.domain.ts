@@ -38,6 +38,13 @@ export function nextExerciseStatus(
   return next;
 }
 
+/** Declared own media requires no additional license. */
+export function hasAuthorizedExerciseMedia(origin: unknown, license: unknown): boolean {
+  if (typeof origin !== 'string' || !origin.trim()) return false;
+  return origin === 'Própria' ||
+    (typeof license === 'string' && Boolean(license.trim()));
+}
+
 export function assertExerciseCanBeApproved(exercise: {
   name: string;
   category: string | null;
@@ -47,18 +54,48 @@ export function assertExerciseCanBeApproved(exercise: {
   mediaOrigin: string | null;
   mediaLicense: string | null;
 }) {
-  if (!exercise.name.trim() || !exercise.category?.trim() ||
-      !PHYSICAL_CAPACITY_TYPES.some((capacity) => capacity === exercise.capacity) || exercise.instructions.length === 0) {
+  const missing: string[] = [];
+  if (!exercise.name.trim()) missing.push('Nome do exercício');
+  if (!exercise.category?.trim()) missing.push('Categoria');
+  if (!PHYSICAL_CAPACITY_TYPES.some((capacity) => capacity === exercise.capacity)) {
+    missing.push('Capacidade física');
+  }
+  if (exercise.instructions.length === 0) missing.push('Instruções em etapas');
+  if (exercise.videoUrl?.trim()) {
+    if (!exercise.mediaOrigin?.trim()) missing.push('Origem da mídia');
+    if (exercise.mediaOrigin !== 'Própria' && !exercise.mediaLicense?.trim()) {
+      missing.push('Licença ou autorização de uso da mídia');
+    }
+  }
+  if (missing.length) {
     throw new LibraryCurationError(
       'invalid',
-      'Informe nome, categoria, capacidade canônica e instruções antes de aprovar.',
+      `Preencha ou regularize os seguintes campos antes de aprovar: ${missing.join('; ')}.`,
     );
   }
-  if (exercise.videoUrl?.trim() &&
-      (!exercise.mediaOrigin?.trim() || !exercise.mediaLicense?.trim())) {
-    throw new LibraryCurationError(
-      'invalid',
-      'A mídia exige origem e licença verificáveis antes da aprovação.',
-    );
+}
+
+/** Collapse explicitly linked versions only; never infer lineage from names. */
+export function selectCatalogIdentityRows<T extends {
+  id?: string;
+  versionRootId?: string | null;
+  supersededAt?: Date | null;
+  curationStatus?: ExerciseCurationStatus;
+  legacyGrandfathered?: boolean;
+  contentVersion?: number;
+}>(rows: T[], preferCandidate: boolean): T[] {
+  const rank = (row: T) => {
+    if (row.curationStatus === 'draft' || row.curationStatus === 'in_review') return preferCandidate ? 4 : 3;
+    if (row.curationStatus === 'approved' && !row.legacyGrandfathered) return preferCandidate ? 3 : 4;
+    return row.curationStatus === 'approved' ? 2 : 1;
+  };
+  const selected = new Map<string | symbol, T>();
+  for (const row of rows) {
+    if (row.supersededAt) continue;
+    const key = row.versionRootId ?? row.id ?? Symbol();
+    const previous = selected.get(key);
+    if (!previous || rank(row) > rank(previous) ||
+      (rank(row) === rank(previous) && (row.contentVersion ?? 1) > (previous.contentVersion ?? 1))) selected.set(key, row);
   }
+  return [...selected.values()];
 }

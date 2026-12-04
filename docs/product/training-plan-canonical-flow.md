@@ -49,6 +49,15 @@ A quantidade de semanas por mesociclo vem de `PeriodizationMatrix.weeksPerMesocy
 
 Toda ação `Montar semana` abre diretamente o `WorkoutBuilder2`. Não deve existir popup paralelo de sessão no detalhe do plano.
 
+### Localização de semanas no detalhe do plano (#560)
+
+- O seletor de semana é exibido junto ao cabeçalho, antes dos cards extensos. As opções indicam número global e início/fim da semana para facilitar a localização por datas.
+- As semanas são janelas consecutivas de sete dias a partir de `TrainingPlan.startDate` e são limitadas por `endDate` inclusive; a semana final pode ser parcial. A contagem usa dias civis para não perder a última semana nem sofrer alterações por horário de verão.
+- Na abertura, se a data civil local de hoje estiver no período do plano, somente a semana correspondente fica visível; caso contrário, a lista integral permanece disponível. A ação `Hoje` permite retornar à semana corrente; quando não há correspondência, comunica a ausência de resultado.
+- O campo `Localizar por data` seleciona a semana que contém o dia informado, incluindo os extremos. Datas fora do período mostram estado vazio sem abrir outra semana. O controle `Todas as semanas` restaura todos os cards.
+- `Abrir Montagem` respeita a semana selecionada. Ao exibir todas, prioriza a semana atual, caso exista, e de outro modo a primeira semana. `Montar semana` no card continua utilizando `resolveWorkoutBuilderPosition`.
+- O filtro é local à página, não muda a matriz da periodização nem o estado persistido do plano e é reinicializado quando se navega para outro plano.
+
 ## Invariantes
 
 - `PeriodizationMatrix` planeja; não publica treino diretamente.
@@ -147,15 +156,16 @@ Ao liberar um `WorkoutTemplate` (`released: false → true`), seja pelo fluxo le
 
 Desde a migração incremental da #394, **novas liberações** congelam no mesmo
 snapshot `mediaOrigin`, `mediaLicense` e `legacyGrandfathered` junto à URL,
-para que uma mídia licenciada continue acessível na execução e no histórico
-sem herdar direitos de uma revisão posterior. Um snapshot anterior sem origem
-ou licença própria mantém o nome e os demais dados históricos, mas sua URL
-é omitida nas respostas. Não se reescrevem snapshots já publicados nem se
-inferem direitos a partir do catálogo mutável.
+para que uma mídia autorizada continue acessível na execução e no histórico
+sem herdar direitos de uma revisão posterior. A origem canônica `Própria`
+dispensa a licença adicional; origem de terceiros exige autorização registrada.
+Um snapshot sem origem declarada ou de terceiros sem licença mantém o nome e
+os demais dados históricos, mas sua URL é omitida nas respostas (#579). Não se reescrevem snapshots já publicados nem se
+inferem direitos a partir do catálogo mutável. Origem, licença e autoria não capturadas retornam `null` quando presentes no contrato de resposta; a ausência de estado legado é tratada conservadoramente como legado somente na projeção. Não se altera o registro original (#579, A-006).
 
 A migração preenche snapshots de treinos **já liberados** somente com o catálogo disponível na data da migração. Nomes anteriores não podem ser reconstruídos e não são inventados; registros historicamente sem snapshot têm fallback explícito para nome e metadados não sensíveis do catálogo atual; nenhuma URL de vídeo é autorizada sem prova capturada na liberação. Novas liberações capturam o valor real da liberação e não dependem desse fallback.
 
-A-021: GET /api/v1/executions/aluno usa os metadados e direitos capturados em WorkoutReleasedExerciseSnapshot. PUT /api/v1/workout/days/:id/resistance-exercises e PUT /api/v1/workout/exercises/:id aplicam sanitização de mídia à resposta HTTP. Nenhuma projeção altera os exercícios aplicados, execuções ou snapshots armazenados.
+A-021: GET /api/v1/executions/aluno usa os metadados e direitos capturados em WorkoutReleasedExerciseSnapshot. POST /api/v1/workout/exercises, PUT /api/v1/workout/days/:id/resistance-exercises e PUT /api/v1/workout/exercises/:id aplicam sanitização de mídia à resposta HTTP. Nenhuma projeção altera os exercícios aplicados, execuções ou snapshots armazenados.
 
 ### Leitura histórica por período — AUD-400-05
 

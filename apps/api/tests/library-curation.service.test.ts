@@ -7,15 +7,19 @@ jest.mock('../src/common/prisma-runtime-client', () => {
     findFirstOrThrow: jest.fn(), updateMany: jest.fn(), count: jest.fn(),
   };
   const exerciseLibraryRevision = { findMany: jest.fn() };
+  const exerciseLibraryVersionProvenance = { create: jest.fn() };
+  const professor = { findMany: jest.fn() };
   const workoutExercise = { count: jest.fn() };
   const aluno = { findFirst: jest.fn() };
-  const alunoExerciseProgress = { findUnique: jest.fn(), findMany: jest.fn() };
+  const alunoExerciseProgress = { findUnique: jest.fn(), findMany: jest.fn(), upsert: jest.fn() };
   const $queryRaw = jest.fn();
   return {
     prismaRuntimeClient: {
-      exerciseLibrary, exerciseLibraryRevision, workoutExercise,
+      exerciseLibrary, exerciseLibraryRevision, exerciseLibraryVersionProvenance, workoutExercise, professor,
       aluno, alunoExerciseProgress, $queryRaw,
-      $transaction: jest.fn(async (callback) => callback({ exerciseLibrary, exerciseLibraryRevision, workoutExercise, $queryRaw })),
+      $transaction: jest.fn(async (callback) => callback({
+        exerciseLibrary, exerciseLibraryRevision, exerciseLibraryVersionProvenance, workoutExercise, $queryRaw,
+      })),
     },
   };
 });
@@ -23,6 +27,8 @@ jest.mock('../src/common/prisma-runtime-client', () => {
 const db = prismaRuntimeClient as unknown as {
   exerciseLibrary: Record<string, jest.Mock>;
   exerciseLibraryRevision: Record<string, jest.Mock>;
+  exerciseLibraryVersionProvenance: { create: jest.Mock };
+  professor: Record<string, jest.Mock>;
   workoutExercise: Record<string, jest.Mock>;
   aluno: Record<string, jest.Mock>;
   alunoExerciseProgress: Record<string, jest.Mock>;
@@ -38,6 +44,7 @@ const sample = {
 describe('issue #394: persistence and tenant-aware curation', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    db.professor.findMany.mockResolvedValue([]);
     db.workoutExercise.count.mockResolvedValue(0);
     db.$queryRaw.mockResolvedValue([{
       role: 'master', isActive: true, currentStatus: 'active', dismissalDate: null,
@@ -181,7 +188,7 @@ describe('issue #394: persistence and tenant-aware curation', () => {
       where: { id: sample.id, contractId: 'contract-1', version: 2 },
       data: expect.objectContaining({
         curationStatus: 'approved', reviewedByUserId: 'actor-1',
-        lastCurationAction: 'approve', legacyGrandfathered: false,
+        lastCurationAction: 'approve', legacyGrandfathered: false, systemDefault: false,
         version: { increment: 1 },
       }),
     });
@@ -192,6 +199,46 @@ describe('issue #394: persistence and tenant-aware curation', () => {
     db.exerciseLibrary.updateMany.mockResolvedValue({ count: 0 });
     await expect(libraryService.reviewExercise('contract-1', sample.id, 2, 'approve', 'actor-1'))
       .rejects.toMatchObject({ kind: 'conflict' });
+  });
+
+  it('#582 publishes a candidate without modifying the source', async () => {
+    const source = { ...sample, curationStatus: 'approved', versionRootId: null, legacyGrandfathered: true,
+      videoUrl: 'https://example.org/unverified', mediaOrigin: 'Própria', mediaLicense: 'old' };
+    db.exerciseLibrary.findFirst.mockResolvedValue(source);
+    db.exerciseLibrary.findMany.mockResolvedValue([source]);
+    db.exerciseLibrary.create.mockResolvedValue({ id: 'candidate', versionRootId: source.id, curationStatus: 'draft' });
+    await libraryService.createExerciseVersion('contract-1', source.id, { notes: 'Atualizado' }, source.version, 'actor-1');
+    expect(db.exerciseLibrary.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      name: source.name, versionRootId: source.id, contractId: 'contract-1',
+      curationStatus: 'draft', mediaOrigin: null, mediaLicense: null, videoUrl: source.videoUrl,
+    }) });
+    expect(db.exerciseLibraryVersionProvenance.create).toHaveBeenCalledWith({ data: {
+      candidateId: db.exerciseLibrary.create.mock.calls[0][0].data.id,
+      sourceId: source.id, sourceExpectedVersion: source.version,
+    } });
+    expect(db.exerciseLibrary.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('#582 binds the requested v2 as the private source while retaining v1 as root', async () => {
+    const source = { ...sample, id: 'second', version: 7, curationStatus: 'approved', versionRootId: 'first' };
+    db.exerciseLibrary.findFirst.mockResolvedValue(source);
+    db.exerciseLibrary.findMany.mockResolvedValue([source]);
+    db.exerciseLibrary.create.mockImplementation(async ({ data }) => data);
+    try {
+      const candidate = await libraryService.createExerciseVersion('contract-1', source.id, { notes: 'Terceira versão' }, 7, 'actor-1');
+      expect(candidate).toMatchObject({ versionRootId: 'first' });
+      expect(candidate).not.toHaveProperty('versionProvenance');
+      expect(candidate).not.toHaveProperty('sourceId');
+      expect(candidate).not.toHaveProperty('sourceExpectedVersion');
+      expect(db.exerciseLibraryVersionProvenance.create).toHaveBeenCalledWith({ data: {
+        candidateId: candidate.id, sourceId: 'second', sourceExpectedVersion: 7,
+      } });
+      expect(db.exerciseLibraryVersionProvenance.create.mock.invocationCallOrder[0])
+        .toBeLessThan(db.exerciseLibrary.create.mock.invocationCallOrder[0]);
+      expect(db.exerciseLibrary.updateMany).not.toHaveBeenCalled();
+    } finally {
+      db.exerciseLibrary.create.mockReset();
+    }
   });
 
   it('never mutates an exercise linked to historical sessions', async () => {
@@ -269,13 +316,75 @@ describe('issue #394: persistence and tenant-aware curation', () => {
     )).rejects.toMatchObject({ kind: 'conflict', message: expect.stringContaining('Já existe') });
   });
 
+
+  it('#570 resolves curator names only through professors of the same contract', async () => {
+    db.exerciseLibrary.findMany.mockResolvedValue([{
+      ...sample, createdByUserId: 'creator-1', reviewedByUserId: 'reviewer-1',
+    }]);
+    db.professor.findMany.mockResolvedValue([
+      { userId: 'creator-1', user: { profile: { name: 'Ana Souza' } } },
+      { userId: 'reviewer-1', user: { profile: { name: 'Carlos Pereira' } } },
+    ]);
+    const items = await libraryService.listExercises('contract-1', { scope: 'all' });
+    expect(items[0]).toMatchObject({
+      createdByName: 'Ana Souza', reviewedByName: 'Carlos Pereira',
+    });
+    expect(db.professor.findMany).toHaveBeenCalledWith({
+      where: { contractId: 'contract-1', userId: { in: ['creator-1', 'reviewer-1'] } },
+      select: { userId: true, user: { select: { profile: { select: { name: true } } } } },
+    });
+    db.professor.findMany.mockResolvedValue([]);
+    const hidden = await libraryService.listExercises('contract-1', { scope: 'all' });
+    expect(hidden[0]).toMatchObject({
+      createdByName: 'Usuário não disponível', reviewedByName: 'Usuário não disponível',
+    });
+    expect(JSON.stringify(hidden[0].createdByName)).not.toContain('creator-1');
+  });
+
+  it('#570 redacts unverified system videos from operational readers while retaining admin source links', async () => {
+    const item = {
+      ...sample, curationStatus: 'approved', legacyGrandfathered: false,
+      systemDefault: true, videoUrl: 'https://www.youtube.com/watch?v=source-video',
+      mediaOrigin: null, mediaLicense: null, createdByUserId: null,
+    };
+    db.exerciseLibrary.findMany.mockResolvedValue([item]);
+    const official = await libraryService.listExercises('contract-1');
+    expect(official[0].videoUrl).toBeNull();
+    const admin = await libraryService.listExercises('contract-1', { scope: 'all' });
+    expect(admin[0]).toMatchObject({
+      videoUrl: item.videoUrl, createdByName: 'Catálogo do sistema',
+      reviewedByName: 'Aprovação do sistema',
+    });
+  });
+
+  it('#570 maps editorial versions from immutable snapshots and names from tenant-bound user profiles', async () => {
+    db.exerciseLibrary.findFirst.mockResolvedValue({ id: sample.id });
+    db.exerciseLibraryRevision.findMany.mockResolvedValue([
+      { id: 'e3', version: 3, action: 'submit', actorUserId: 'actor-1', snapshot: { name: 'Movimento novo' } },
+      { id: 'e2', version: 2, action: 'edit', actorUserId: 'actor-1', snapshot: { name: 'Movimento novo' } },
+      { id: 'e1', version: 1, action: 'create', actorUserId: 'actor-1', snapshot: { name: 'Movimento inicial' } },
+    ]);
+    db.professor.findMany.mockResolvedValue([
+      { userId: 'actor-1', user: { profile: { name: 'Fernanda Lima' } } },
+    ]);
+    const revisions = await libraryService.listExerciseRevisions('contract-1', sample.id);
+    expect(revisions.map((item) => item.contentVersion)).toEqual([2, 2, 1]);
+    expect(revisions.every((item) => item.actorName === 'Fernanda Lima')).toBe(true);
+    expect(db.professor.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { contractId: 'contract-1', userId: { in: ['actor-1'] } },
+    }));
+  });
+
   it('resolves revision history only after validating the exercise tenant', async () => {
     db.exerciseLibrary.findFirst.mockResolvedValue({ id: sample.id });
-    db.exerciseLibraryRevision.findMany.mockResolvedValue([{ version: 1 }, { version: 2 }]);
+    db.exerciseLibraryRevision.findMany.mockResolvedValue([
+      { version: 2, action: 'submit', actorUserId: null, snapshot: { name: 'Agachamento' } },
+      { version: 1, action: 'create', actorUserId: null, snapshot: { name: 'Agachamento' } },
+    ]);
     await libraryService.listExerciseRevisions('contract-1', sample.id);
     expect(db.exerciseLibraryRevision.findMany).toHaveBeenCalledWith({
-      where: { contractId: 'contract-1', exerciseId: sample.id },
-      orderBy: { version: 'desc' },
+      where: { contractId: 'contract-1', exercise: { OR: [{ id: sample.id }, { versionRootId: sample.id }] } },
+      orderBy: [{ createdAt: 'desc' }, { version: 'desc' }],
     });
   });
 });
@@ -284,7 +393,7 @@ describe('#394 A-394-017: operational progress never publishes unverified media'
   const historicalExercise = {
     id: 'legacy-394', name: 'Movimento histórico', contractId: 'tenant-394',
     videoUrl: 'https://third-party.invalid/legacy-video', mediaOrigin: null,
-    mediaLicense: null, legacyGrandfathered: true,
+    mediaLicense: null, legacyGrandfathered: true, curationStatus: 'approved',
   };
   const licensedExercise = {
     ...historicalExercise, id: 'licensed-394', name: 'Movimento curado',
@@ -319,17 +428,43 @@ describe('#394 A-394-017: operational progress never publishes unverified media'
     db.alunoExerciseProgress.findMany.mockResolvedValue([
       { id: 'p-unsafe', exercise: { ...licensedExercise, mediaLicense: null } },
       { id: 'p-licensed', exercise: licensedExercise },
+      { id: 'p-owned', exercise: { ...licensedExercise, id: 'owned-394',
+        mediaOrigin: 'Própria', mediaLicense: null } },
       { id: 'p-legacy', exercise: { ...licensedExercise, legacyGrandfathered: true } },
     ]);
     const result = await libraryService.listAlunoProgress('tenant-394', 'student-394');
     expect(result.map(row => row.exercise.videoUrl)).toEqual([
-      null, 'https://own.invalid/licensed-video', null,
+      null, 'https://own.invalid/licensed-video',
+      'https://own.invalid/licensed-video', null,
     ]);
     expect(db.alunoExerciseProgress.findMany).toHaveBeenCalledWith({
       where: { alunoId: 'student-394', exercise: { contractId: 'tenant-394' } },
       include: { exercise: true },
       orderBy: { lastUpdated: 'desc' },
     });
+  });
+
+  it('#579 A-002 preserves progress while hiding live owned media until approval', async () => {
+    const exercise = {
+      ...licensedExercise, mediaOrigin: 'Própria', mediaLicense: null, curationStatus: 'draft',
+    };
+    const progress = { alunoId: 'student-394', exerciseId: exercise.id, lastLoad: 30 };
+    db.exerciseLibrary.findFirst.mockResolvedValue(exercise);
+    db.alunoExerciseProgress.upsert.mockResolvedValue(progress);
+    db.alunoExerciseProgress.findUnique.mockResolvedValue({ ...progress, exercise });
+    db.alunoExerciseProgress.findMany.mockResolvedValue([{ ...progress, exercise }]);
+
+    expect(await libraryService.updateAlunoProgress('tenant-394', progress.alunoId, exercise.id, { lastLoad: 30 }))
+      .toEqual(progress);
+    for (const status of ['draft', 'in_review', 'inactive', 'approved']) {
+      exercise.curationStatus = status;
+      const expectedVideo = status === 'approved' ? exercise.videoUrl : null;
+      expect(await libraryService.getAlunoProgress('tenant-394', progress.alunoId, exercise.id))
+        .toMatchObject({ lastLoad: 30, exercise: { videoUrl: expectedVideo } });
+      expect(await libraryService.listAlunoProgress('tenant-394', progress.alunoId))
+        .toMatchObject([{ lastLoad: 30, exercise: { videoUrl: expectedVideo } }]);
+    }
+    expect(exercise.videoUrl).toBe('https://own.invalid/licensed-video');
   });
 
   it('does not load progress for an absent or foreign student', async () => {

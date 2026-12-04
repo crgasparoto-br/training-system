@@ -1,4 +1,6 @@
 import { approvedOperationalExerciseWhere } from '../library/library-curation.domain.js';
+import { assertApprovedWorkoutExerciseIds } from '../workout/workout-planning.helpers.js';
+import { ResistanceStructureValidationError } from '../workout/resistance-structure.domain.js';
 import { hideUnverifiedExerciseVideo } from '../workout/workout-release-catalog.js';
 import { Prisma, PrismaClient } from '@prisma/client';
 import type {
@@ -157,6 +159,15 @@ export function createCapacityExerciseMappingService(client: PrismaClient = pris
             });
             if (!technical) invalid('Item técnico de exercício inexistente, histórico ou fora do contrato');
 
+            // Keep eligibility stable until the mapping and its snapshot commit.
+            try {
+              await assertApprovedWorkoutExerciseIds(tx, [exerciseLibraryId], context.contractId);
+            } catch (error) {
+              if (error instanceof ResistanceStructureValidationError) {
+                invalid('Exercício operacional inexistente ou fora do contrato');
+              }
+              throw error;
+            }
             const exercise = await tx.exerciseLibrary.findFirst({
               where: { id: exerciseLibraryId, contractId: context.contractId, ...approvedOperationalExerciseWhere },
             });
