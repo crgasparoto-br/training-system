@@ -55,8 +55,8 @@ Branch: `feat/403-combined-review-integration` a partir da `develop` após merge
 - [x] Testes da projeção segura, caso hipotético com dados insuficientes,
   autorização HTTP cross-tenant e transição draft → revisão; testes web de
   ausência de concessão, clique autorizado e descarte após falha.
-- [ ] CI terminal no SHA final desta etapa e auditoria independente em contexto
-  separado; homologação profissional #534 continua bloqueando ativação.
+- [x] CI terminal da etapa 3 no HEAD `bf24859f13a57f0f9cb8ae2dda3e6cd030d84209`: [run #42272594528](https://github.com/crgasparoto-br/training-system/actions/runs/42272594528).
+- [ ] Parecer independente da etapa 3; a homologação profissional #534 continua bloqueando a ativação.
 - [ ] Avaliação de agenda/temporalidade de sessões **futuras** antes da liberação,
   integração da decisão profissional da #406 e conclusão integral de #403.
 
