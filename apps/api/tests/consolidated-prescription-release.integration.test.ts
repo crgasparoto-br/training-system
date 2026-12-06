@@ -67,6 +67,31 @@ type Fixture = {
   capacityVersionIds: Record<(typeof CAPACITIES)[number], string>;
 };
 
+type ClinicalReadGrant = 'students.details.preWorkoutCheckIn' | 'students.details.postWorkoutFeedback';
+
+async function tokenForClinicalReader(contractId: string, grants: ClinicalReadGrant[]) {
+  const suffix = randomUUID();
+  const fn = await prisma.collaboratorFunctionOption.create({
+    data: { contractId, name: 'Leitor sintético de sinais', code: 'issue-403-reader-' + suffix, isActive: true },
+  });
+  await prisma.accessPermission.createMany({
+    data: [
+      { collaboratorFunctionId: fn.id, screenKey: 'plans', blockKey: '', canView: true, dataScope: 'contract' },
+      { collaboratorFunctionId: fn.id, screenKey: 'plans', blockKey: 'plans.consolidatedPrescriptions.view', canView: true },
+      { collaboratorFunctionId: fn.id, screenKey: 'students.details', blockKey: '', canView: true },
+      ...grants.map((blockKey) => ({ collaboratorFunctionId: fn.id, screenKey: 'students.details', blockKey, canView: true })),
+    ],
+  });
+  const user = await prisma.user.create({
+    data: { email: `issue-403-${suffix}@example.com`, passwordHash: 'test-hash', type: UserType.professor },
+  });
+  await prisma.professor.create({
+    data: { userId: user.id, contractId, collaboratorFunctionId: fn.id, role: ProfessorRole.professor },
+  });
+  return jwt.sign({ userId: user.id, email: user.email, type: user.type },
+    process.env.JWT_SECRET || 'dev-secret', { expiresIn: '1h' });
+}
+
 function contextFor(fixture: Fixture) {
   return {
     contractId: fixture.contractId,
@@ -581,6 +606,12 @@ describeDatabase('consolidated prescription operational release - issue 320', ()
         values: { painAfter: 2, psr: 9 },
       },
     });
+    const persistedCheck = await prisma.preWorkoutCheckIn.create({
+      data: {
+        workoutDayId: cyclicDay.id, alunoId: fixture.alunoId, contractId: fixture.contractId,
+        painLevel: 4, ruleSetVersion: 'pre-workout-check-in-v1', ruleSnapshot: {},
+      },
+    });
     const refreshed = await createCombinedConflictSourceService(prisma).getReport({
       alunoId: fixture.alunoId, contractId: fixture.contractId,
       start: '2026-08-17T00:00:00.000Z', end: '2026-08-19T00:00:00.000Z',
@@ -603,14 +634,27 @@ describeDatabase('consolidated prescription operational release - issue 320', ()
     const app = express();
     app.use(express.json());
     app.use('/consolidated-prescriptions', consolidatedPrescriptionRoutes);
-    const token = jwt.sign({
-      userId: fixture.professorUserId, email: fixture.professorEmail, type: UserType.professor,
-    }, process.env.JWT_SECRET || 'dev-secret', { expiresIn: '1h' });
-    const httpResponse = await request(app)
-      .get('/consolidated-prescriptions/alunos/' + fixture.alunoId +
-        '/combined-conflicts?start=2026-08-17T00:00:00.000Z&end=2026-08-19T00:00:00.000Z')
+    const checkInGrant = 'students.details.preWorkoutCheckIn';
+    const feedbackGrant = 'students.details.postWorkoutFeedback';
+    const path = '/consolidated-prescriptions/alunos/' + fixture.alunoId + '/combined-conflicts';
+    const reportAs = (token: string) => request(app).get(path)
+      .query({ start: '2026-08-17T00:00:00.000Z', end: '2026-08-19T00:00:00.000Z' })
       .set('Authorization', 'Bearer ' + token);
+    for (const grants of [[], [checkInGrant], [feedbackGrant]] as ClinicalReadGrant[][]) {
+      const denied = await reportAs(await tokenForClinicalReader(fixture.contractId, grants));
+      expect(denied.status).toBe(403);
+      expect(denied.body.error).toBe('Sem permissão para os sinais sensíveis do treino');
+      expect(denied.body.data).toBeUndefined();
+      expect(denied.text).not.toContain(persistedCheck.id);
+      expect(denied.text).not.toContain(correctedFeedback.id);
+    }
+    const httpResponse = await reportAs(await tokenForClinicalReader(
+      fixture.contractId, [checkInGrant, feedbackGrant],
+    ));
     expect(httpResponse.status).toBe(200);
+    expect(httpResponse.body.data).toMatchObject({
+      state: 'no_active_rules', releasedSessionCount: 2, changesWorkoutAutomatically: false,
+    });
     const httpCyclic = httpResponse.body.data.observations.filter(
       (row: { capacity: string }) => row.capacity === 'cyclic'
     );
@@ -618,7 +662,15 @@ describeDatabase('consolidated prescription operational release - issue 320', ()
     expect(httpCyclic[0]).toMatchObject({
       sessionId: cyclicDay.id,
       provenance: { operational: { kind: 'workout_cyclic_block', recordId: markers[0].id } },
-      numeric: { painLevel: { value: 2, source: { recordId: correctedFeedback.id, version: '2' } } },
+      numeric: {
+        checkInPainLevel: { value: 4, source: {
+          kind: 'check_in', recordId: persistedCheck.id, version: persistedCheck.updatedAt.toISOString(),
+        } },
+        postWorkoutPainLevel: { value: 2, source: {
+          kind: 'feedback', recordId: correctedFeedback.id, version: '2',
+        } },
+        painLevel: { value: 2, source: { recordId: correctedFeedback.id, version: '2' } },
+      },
     });
     expect(httpResponse.body.data.observations.find(
       (row: { sessionId: string }) => row.sessionId === resistedDay.id
