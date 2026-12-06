@@ -55,8 +55,8 @@ Branch: `feat/403-combined-review-integration` a partir da `develop` após merge
 - [x] Testes da projeção segura, caso hipotético com dados insuficientes,
   autorização HTTP cross-tenant e transição draft → revisão; testes web de
   ausência de concessão, clique autorizado e descarte após falha.
-- [ ] CI terminal no SHA final desta etapa e auditoria independente em contexto
-  separado; homologação profissional #534 continua bloqueando ativação.
+- [x] CI terminal da etapa 3 no HEAD `bf24859f13a57f0f9cb8ae2dda3e6cd030d84209`: [run #42272594528](https://github.com/crgasparoto-br/training-system/actions/runs/42272594528).
+- [ ] Parecer independente da etapa 3; a homologação profissional #534 continua bloqueando a ativação.
 - [ ] Avaliação de agenda/temporalidade de sessões **futuras** antes da liberação,
   integração da decisão profissional da #406 e conclusão integral de #403.
 
@@ -69,9 +69,10 @@ combinadas permanecem inativas. Sem merge automático.
 - [x] Invalidar respostas antigas, ocultar montagem na troca de autorização e revalidar pelo backend.
 - [x] Cobrir downgrade `contract` -> `self` com permissões clínicas preservadas,
   troca de ator, resposta tardia e restauração sem reuso do histórico.
-- [ ] CI do HEAD corretivo e auditoria independente formal em contexto separado.
+- [x] Correção integrada pela [PR #538](https://github.com/crgasparoto-br/training-system/pull/538) em `83fb8695eed0a7e74f506da01b9dfe2560cc11dc`; a CI do HEAD está registrada na etapa 3.
+- [ ] Parecer independente formal da correção em contexto separado.
 
-O escopo não inclui ativação de regras clínicas nem merge da PR.
+A integração não incluiu ativação de regras clínicas.
 
 
 ## Etapa 4 — agenda futura, prova temporal e revisão (#403)
@@ -88,7 +89,8 @@ O escopo não inclui ativação de regras clínicas nem merge da PR.
   sem severidade ou limite clínico.
 - [x] Expor endpoints de prévia e interface de seleção no fluxo do professor,
   incluindo testes de horário e concorrência, isolamento e autorização.
-- [ ] CI terminal verde no SHA final e auditoria independente formal.
+- [x] CI terminal do HEAD final da etapa 4, conforme o registro da PR #539 abaixo.
+- [ ] Parecer independente formal da etapa 4.
 - [ ] Formalizar fuso autoritativo do contrato, persistência/versão da
   associação e revalidação no mesmo transaction boundary da liberação
   operacional quando houver regra temporal clínica homologada.
@@ -104,9 +106,8 @@ O escopo não inclui ativação de regras clínicas nem merge da PR.
   antigos sem fonte civil, incluindo casos com fuso negativo e positivo.
 - [x] Adicionar testes focados de domínio, UI e integração HTTP/PostgreSQL com
   fontes discrepantes, origem canônica, legado e mudança de relógio.
-- [ ] Validar as correções no CI oficial do HEAD publicado e obter nova auditoria
-  independente; as demais pendências clínicas/operacionais da #403/#534
-  permanecem separadas e não são autorizadas por esta correção.
+- [x] CI oficial no HEAD final, conforme o registro da PR #539 abaixo.
+- [ ] Parecer independente final; as pendências clínicas e operacionais de #403/#534 seguem separadas.
 
 ## Remediação da auditoria subsequente da PR #539 — A-003/A-004
 
@@ -118,7 +119,10 @@ O escopo não inclui ativação de regras clínicas nem merge da PR.
   precederem os elegíveis, sem atribuir timezone a datas legadas.
 - [x] Adicionar controles de 80/81, 81 passados + 81 futuros, limites de janela,
   navegação UI, isolamento do contrato e integração HTTP/PostgreSQL.
-- [ ] Verificar CI final do novo HEAD exato e obter auditoria independente.
+- [x] CI final do HEAD `00c8776a0c0a4a56f15b9700c0e47f983fe49453`: [Validate PR #42474375909](https://github.com/crgasparoto-br/training-system/actions/runs/42474375909); validação CRITICAL, compatibilidade do merge preview e `Validate repository` concluídos com sucesso.
+- [x] Merge da [PR #539](https://github.com/crgasparoto-br/training-system/pull/539) em `develop`: `2e040323c576d9d066d00c83b75cf3368c8ebee5`. O mesmo run registra o bundle Git de auditoria e o artefato de validação crítica do HEAD.
+- [ ] Obter parecer independente final para o HEAD exato. CI e merge não atestam auditoria nem homologação.
+- [ ] Confirmar homologação profissional na [#534](https://github.com/crgasparoto-br/training-system/issues/534) antes de ativar qualquer critério. Não usar a prévia como prova transacional de liberação.
 
 Nenhuma mudança nas regras clínicas combinadas (`ACTIVE_COMBINED_CONFLICT_RULES_V1=[]`),
 na aprovação ou na liberação da Montagem Consolidada.
