@@ -118,7 +118,10 @@ O escopo não inclui ativação de regras clínicas nem merge da PR.
   precederem os elegíveis, sem atribuir timezone a datas legadas.
 - [x] Adicionar controles de 80/81, 81 passados + 81 futuros, limites de janela,
   navegação UI, isolamento do contrato e integração HTTP/PostgreSQL.
-- [ ] Verificar CI final do novo HEAD exato e obter auditoria independente.
+- [x] CI final do HEAD `00c8776a0c0a4a56f15b9700c0e47f983fe49453`: [Validate PR #42474375909](https://github.com/crgasparoto-br/training-system/actions/runs/42474375909); validação CRITICAL, compatibilidade do merge preview e `Validate repository` concluídos com sucesso.
+- [x] Merge da [PR #539](https://github.com/crgasparoto-br/training-system/pull/539) em `develop`: `2e040323c576d9d066d00c83b75cf3368c8ebee5`. O mesmo run registra o bundle Git de auditoria e o artefato de validação crítica do HEAD.
+- [ ] Obter parecer independente final para o HEAD exato. CI e merge não atestam auditoria nem homologação.
+- [ ] Confirmar homologação profissional na [#534](https://github.com/crgasparoto-br/training-system/issues/534) antes de ativar qualquer critério. Não usar a prévia como prova transacional de liberação.
 
 Nenhuma mudança nas regras clínicas combinadas (`ACTIVE_COMBINED_CONFLICT_RULES_V1=[]`),
 na aprovação ou na liberação da Montagem Consolidada.
