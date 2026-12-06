@@ -28,12 +28,17 @@ type CategoricalSignals = {
   fatigueLevel?: { value: 'low' | 'medium' | 'high'; source: ConflictEvidenceSource };
   sleepQuality?: { value: 'good' | 'medium' | 'poor'; source: ConflictEvidenceSource };
 };
+type ReportNumericSignals = NonNullable<ConflictObservation['numeric']> & {
+  checkInPainLevel?: NonNullable<ConflictObservation['numeric']>['painLevel'];
+  postWorkoutPainLevel?: NonNullable<ConflictObservation['numeric']>['painLevel'];
+};
 type FeedbackSignals = {
-  numeric: NonNullable<ConflictObservation['numeric']>;
+  numeric: ReportNumericSignals;
   flags: NonNullable<ConflictObservation['flags']>;
   categorical: CategoricalSignals;
 };
 type CanonicalObservation = ConflictObservation & {
+  numeric: ReportNumericSignals;
   provenance: { release: ReleaseOrigin; capacityPrescription: CapacityOrigin; operational: OperationalOrigin };
   categorical: CategoricalSignals;
 };
@@ -68,12 +73,17 @@ function releaseOrigin(release: Release): ReleaseOrigin {
   };
 }
 function addNumeric(
-  target: NonNullable<ConflictObservation['numeric']>,
+  target: ReportNumericSignals,
   metric: 'painLevel' | 'psr' | 'fatigue' | 'sleepQuality',
   value: unknown, kind: 'check_in' | 'feedback', id: string, version: string
 ) {
   const measured = numeric(value, kind, id, version, metric);
-  if (measured) target[metric] = measured;
+  if (!measured) return;
+  target[metric] = measured;
+  if (metric === 'painLevel') {
+    // Keep the legacy value and its precedence, without overwriting the other source.
+    target[kind === 'check_in' ? 'checkInPainLevel' : 'postWorkoutPainLevel'] = measured;
+  }
 }
 
 /** Extract versioned structured feedback without assigning it to another capacity. */

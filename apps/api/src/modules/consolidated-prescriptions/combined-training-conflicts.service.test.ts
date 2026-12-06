@@ -84,7 +84,11 @@ describe('#403 canonical conflict input remediation A-001..003', () => {
     const byCapacity = new Map(result!.observations.map((row) => [row.capacity, row]));
     expect([...byCapacity.keys()]).toEqual(['balance', 'cyclic', 'flexibility', 'resisted']);
     expect(byCapacity.get('cyclic')).toMatchObject({
-      numeric: { painLevel: { value: 5, source: { kind: 'feedback', recordId: 'fb-2', version: '2' } } },
+      numeric: {
+        painLevel: { value: 5, source: { kind: 'feedback', recordId: 'fb-2', version: '2' } },
+        checkInPainLevel: { value: 4, source: { kind: 'check_in', recordId: 'check', version: check.updatedAt.toISOString() } },
+        postWorkoutPainLevel: { value: 5, source: { kind: 'feedback', recordId: 'fb-2', version: '2' } },
+      },
       provenance: {
         release: { recordId: 'release', version: '2', assemblyVersionId: 'released-version' },
         capacityPrescription: { recordId: 'prescription-cyclic', version: '3' },
@@ -105,8 +109,23 @@ describe('#403 canonical conflict input remediation A-001..003', () => {
     expect(result!.sessionSignals).toEqual(expect.arrayContaining([
       expect.objectContaining({
         scopeKey: 'session', source: { kind: 'check_in', recordId: 'check', version: check.updatedAt.toISOString() },
+        numeric: expect.objectContaining({ checkInPainLevel: expect.objectContaining({ value: 4 }) }),
       }),
     ]));
+    expect(byCapacity.get('resisted')!.numeric).toEqual({});
+    expect(result!.sessionSignals[0].numeric).not.toHaveProperty('postWorkoutPainLevel');
+  });
+
+  it('does not create a qualified signal for rejected feedback or replace an accepted check-in', async () => {
+    const db = makeDb();
+    db.postWorkoutFeedbackRevision.findMany.mockResolvedValue([feedback({ values: { painAfter: -1 } })]);
+    const result = await subject(db).getReport(args);
+    const numeric = result!.observations.find((row) => row.capacity === 'cyclic')!.numeric;
+    const source = { kind: 'check_in', recordId: 'check', version: check.updatedAt.toISOString() };
+    expect(numeric.checkInPainLevel).toEqual({ value: 4, source });
+    expect(numeric.painLevel).toEqual({ value: 4, source });
+    expect(numeric).not.toHaveProperty('postWorkoutPainLevel');
+    expect(result!.evaluations).toEqual([]);
   });
 
   it('recognizes a versioned cyclic placement without WorkoutDay stimulus fields, without leaking into another day', async () => {
