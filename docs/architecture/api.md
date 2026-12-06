@@ -180,6 +180,12 @@ O PUT /api/v1/student/me/training-sessions/:sessionId/execution/values usa a mes
 A validação de sequência usa os IDs históricos da #398 e o cursor da própria execução #389. A transição pública `completed` consulta o plano e o progresso persistido na **mesma transação serializável** que grava o lifecycle/ledger; `invalid_plan`, `reconciliation_required` ou etapas pendentes retornam 409 e preservam o estado. `partial` e o fallback legado continuam pelo #389. O teto de `sessionValues.cyclicStages` é de 80.040 registros: 80.000 folhas autorizadas pela #398 e até 40 agregados opcionais dos pais `repeat` da #401; o limite é compartilhado por Zod HTTP, normalização e merge persistido. O relógio dos estados terminais é projetado pelo `finishedAt`; pausas efetivamente registradas são deduzidas de `pausedDurationMs`.
 
 
+## Prévia técnica de conflitos combinados (#403)
+
+`GET /api/v1/consolidated-prescriptions/alunos/:alunoId/combined-conflicts` é uma leitura técnica, limitada ao aluno e contrato autenticados e às permissões de check-in e feedback. Nos sinais numéricos da prévia, `checkInPainLevel` e `postWorkoutPainLevel` preservam o valor, a origem e a versão de cada medição aceita. Um sinal ausente ou inválido não é preenchido pelo outro. `painLevel` permanece por compatibilidade: quando ambos os sinais estão na mesma observação, mantém-se a precedência anterior do feedback.
+
+Os dois campos são evidência da prévia, não operandos habilitados no avaliador. Esta alteração não publica valores para o aluno nem ativa, homologa ou aplica regras. A homologação profissional continua na #534.
+
 ## Prévia temporal futura da Montagem Consolidada (#403)
 
 As rotas `GET /api/v1/consolidated-prescriptions/alunos/:alunoId/combined-future-bookings`
