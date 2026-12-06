@@ -69,9 +69,10 @@ combinadas permanecem inativas. Sem merge automático.
 - [x] Invalidar respostas antigas, ocultar montagem na troca de autorização e revalidar pelo backend.
 - [x] Cobrir downgrade `contract` -> `self` com permissões clínicas preservadas,
   troca de ator, resposta tardia e restauração sem reuso do histórico.
-- [ ] CI do HEAD corretivo e auditoria independente formal em contexto separado.
+- [x] Correção integrada pela [PR #538](https://github.com/crgasparoto-br/training-system/pull/538) em `83fb8695eed0a7e74f506da01b9dfe2560cc11dc`; a CI do HEAD está registrada na etapa 3.
+- [ ] Parecer independente formal da correção em contexto separado.
 
-O escopo não inclui ativação de regras clínicas nem merge da PR.
+A integração não incluiu ativação de regras clínicas.
 
 
 ## Etapa 4 — agenda futura, prova temporal e revisão (#403)
@@ -88,7 +89,8 @@ O escopo não inclui ativação de regras clínicas nem merge da PR.
   sem severidade ou limite clínico.
 - [x] Expor endpoints de prévia e interface de seleção no fluxo do professor,
   incluindo testes de horário e concorrência, isolamento e autorização.
-- [ ] CI terminal verde no SHA final e auditoria independente formal.
+- [x] CI terminal do HEAD final da etapa 4, conforme o registro da PR #539 abaixo.
+- [ ] Parecer independente formal da etapa 4.
 - [ ] Formalizar fuso autoritativo do contrato, persistência/versão da
   associação e revalidação no mesmo transaction boundary da liberação
   operacional quando houver regra temporal clínica homologada.
@@ -104,9 +106,8 @@ O escopo não inclui ativação de regras clínicas nem merge da PR.
   antigos sem fonte civil, incluindo casos com fuso negativo e positivo.
 - [x] Adicionar testes focados de domínio, UI e integração HTTP/PostgreSQL com
   fontes discrepantes, origem canônica, legado e mudança de relógio.
-- [ ] Validar as correções no CI oficial do HEAD publicado e obter nova auditoria
-  independente; as demais pendências clínicas/operacionais da #403/#534
-  permanecem separadas e não são autorizadas por esta correção.
+- [x] CI oficial no HEAD final, conforme o registro da PR #539 abaixo.
+- [ ] Parecer independente final; as pendências clínicas e operacionais de #403/#534 seguem separadas.
 
 ## Remediação da auditoria subsequente da PR #539 — A-003/A-004
 
