@@ -3,7 +3,7 @@ name: Export locked public dependencies for Chat audit
 on:
   pull_request:
     branches: [develop]
-    types: [opened]
+    types: [opened, synchronize]
     paths: [.github/workflows/temporary-audit-dependency-export.yml]
 permissions:
   contents: read
@@ -47,13 +47,13 @@ jobs:
         id: restore
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
-          path: ${{ steps.inputs.outputs.store }
-          key: ${{ env.CACHE_KEY }
+          path: ${{ steps.inputs.outputs.store }}
+          key: ${{ env.CACHE_KEY }}
           fail-on-cache-miss: true
       - name: Filter to the public lock; verify bytes and prove offline install
         env:
-          RESTORED: ${{ steps.restore.outputs.cache-hit }
-          STORE: ${{ steps.inputs.outputs.store }
+          RESTORED: ${{ steps.restore.outputs.cache-hit }}
+          STORE: ${{ steps.inputs.outputs.store }}
         run: |
           test "$RESTORED" = "true"
           out="$RUNNER_TEMP/audit-dependency-export"
@@ -163,7 +163,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: audit-runtime-public-pnpm-lock-1c07fb4
-          path: ${{ runner.temp }/audit-dependency-export/artifact/
+          path: ${{ runner.temp }}/audit-dependency-export/artifact/
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
