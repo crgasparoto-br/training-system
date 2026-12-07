@@ -1,0 +1,169 @@
+# One-time diagnostic: export locked public toolchain inputs only, never audit evidence.
+name: Export locked public dependencies for Chat audit
+on:
+  pull_request:
+    branches: [develop]
+    types: [opened]
+    paths: [.github/workflows/temporary-audit-dependency-export.yml]
+permissions:
+  contents: read
+jobs:
+  export:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'chore/402-export-audit-dependency-cache'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BASE: 6482834d3c76428fc9f0b2ba624131461a289343
+      LOCK: 1c07fb4006fb6cfdab86aa3fad20006798275e31
+      CACHE_KEY: node-cache-Linux-x64-pnpm-b3c49a7ef98dfccbb6a6773123bb0d904dd2e049bc722cc198ba3a74d868c2d7
+    steps:
+      - name: Checkout trusted dependency manifests, not PR code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 6482834d3c76428fc9f0b2ba624131461a289343
+          persist-credentials: false
+      - name: Set up pinned pnpm without installing workspace packages
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
+        with:
+          version: 9.15.9
+          run_install: false
+      - name: Set up pinned Node without a caching side effect
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 20.20.2
+      - name: Validate exact source and determine original cache path
+        id: inputs
+        run: |
+          test "$(git rev-parse HEAD)" = "$BASE"
+          test "$(git hash-object pnpm-lock.yaml)" = "$LOCK"
+          test "$(node --version)" = v20.20.2
+          test "$(pnpm --version)" = 9.15.9
+          store="$(pnpm store path)"
+          test "$store" = "/home/runner/setup-pnpm/node_modules/.bin/store/v3"
+          test ! -L "$store"
+          if test -d "$store"; then test -z "$(find "$store" -mindepth 1 -print -quit)"; fi
+          echo "store=$store" >> "$GITHUB_OUTPUT"
+      - name: Restore only the exact existing cache
+        id: restore
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: ${{ steps.inputs.outputs.store }
+          key: ${{ env.CACHE_KEY }
+          fail-on-cache-miss: true
+      - name: Filter to the public lock; verify bytes and prove offline install
+        env:
+          RESTORED: ${{ steps.restore.outputs.cache-hit }
+          STORE: ${{ steps.inputs.outputs.store }
+        run: |
+          test "$RESTORED" = "true"
+          out="$RUNNER_TEMP/audit-dependency-export"
+          mkdir -p "$out/payload/store/v3" "$out/probe" "$out/artifact"
+          python3 -B - pnpm-lock.yaml "$STORE" "$out/payload/store/v3" <<'PY'
+          import base64
+          import hashlib
+          import json
+          import pathlib
+          import re
+          import shutil
+          import stat
+          import sys
+
+          lock, source, destination = map(pathlib.Path, sys.argv[1:])
+          text = lock.read_text()
+          packages = text.split("\npackages:\n")[1].split("\nsnapshots:\n")[0]
+          allowed = {}
+          identity = None
+          for line in packages.splitlines():
+              header = re.fullmatch("  ([^ ].*):", line)
+              if header:
+                  identity = header[1].strip("'").rsplit("@", 1)
+              if line.lstrip().startswith("resolution:"):
+                  matched = re.fullmatch(r"    resolution: \{integrity: (sha512-[A-Za-z0-9+/]+={1,2})\}", line)
+                  assert matched and identity and len(identity) == 2, "unexpected resolution"
+                  allowed[matched[1]] = tuple(identity)
+          assert len(allowed) == 907, "unexpected lock inventory"
+
+          def hexadecimal(sri):
+              assert re.fullmatch(r"sha512-[A-Za-z0-9+/]+={1,2}", sri), "invalid integrity"
+              val = base64.b64decode(sri[7:], validate=True)
+              assert len(val) == 64, "invalid digest length"
+              return val.hex()
+
+          def regular(path):
+              assert stat.S_ISREG(path.lstat().st_mode), "expected regular file"
+              assert path.resolve().is_relative_to(source.resolve()), "store escape"
+              assert path.resolve() == path.absolute(), "linked path"
+
+          def blob_path(sri, executable=False):
+              raw = hexadecimal(sri)
+              return pathlib.Path("files", raw[:2], raw[2:] + ("-exec" if executable else ""))
+
+          total_bytes = 0
+          hashes = set()
+          found = 0
+          for integrity, identity in sorted(allowed.items()):
+              index_path = blob_path(integrity).with_name(blob_path(integrity).name + "-index.json")
+              src = source / index_path
+              if not src.exists() and not src.is_symlink():
+                  continue  # optional platform packages may be absent; offline install checks completeness
+              regular(src)
+              payload = json.loads(src.read_text())
+              assert (payload.get("name"), payload.get("version")) == identity, "wrong package identity"
+              assert set(payload) <= {"name", "version", "requiresBuild", "files", "sideEffects"}, "unknown index fields"
+              entries = payload["files"]
+              assert isinstance(entries, dict) and len(entries) and "package.json" in entries, "missing package metadata"
+              retained = {}
+              for path, record in entries.items():
+                  normalized = pathlib.PurePosixPath(path)
+                  assert normalized.as_posix() == path and not normalized.is_absolute() and ".." not in normalized.parts and "\\" not in path, "unsafe path"
+                  assert set(record) == {"checkedAt", "integrity", "mode", "size"}, "unknown package-file metadata"
+                  assert all(type(record[k]) is int and record[k] >= 0 for k in ("size", "mode", "checkedAt")), "unsafe metadata"
+                  assert record["mode"] <= 0o1777, "unexpected mode"
+                  rel = blob_path(record["integrity"], bool(record["mode"] & 0o111))
+                  data = source / rel
+                  if rel not in hashes:
+                      regular(data)
+                      with data.open("rb") as fh:
+                          actual = hashlib.file_digest(fh, "sha512").hexdigest()
+                      assert actual == hexadecimal(record["integrity"]), "CAS hash mismatch"
+                      total_bytes += data.stat().st_size
+                      assert total_bytes < 2_000_000_000, "store size limit exceeded"
+                      dst = destination / rel
+                      dst.parent.mkdir(parents=True, exist_ok=True)
+                      shutil.copyfile(data, dst)
+                      dst.chmod(0o755 if str(rel).endswith("-exec") else 0o644)
+                      hashes.add(rel)
+                  assert (destination / rel).stat().st_size == record["size"], "CAS size mismatch"
+                  retained[path] = record
+              assert type(payload["requiresBuild"]) is bool, "invalid build flag"
+              clean = {k:payload[k] for k in ("name", "version", "requiresBuild")}
+              clean["files"] = retained
+              dst = destination / index_path
+              dst.parent.mkdir(parents=True, exist_ok=True)
+              with dst.open("x", encoding="utf-8") as f:
+                  json.dump(clean, f, sort_keys=True, separators=(",", ":"))
+              found += 1
+          assert found, "no cache entries matched the exact lock"
+          print(f"{found} lock-matched package indexes, {len(hashes)} SHA-512-verified content blobs")
+          PY
+          git archive "$BASE" package.json pnpm-workspace.yaml pnpm-lock.yaml apps/api/package.json apps/web/package.json packages/types/package.json packages/utils/package.json | tar -xf - -C "$out/probe"
+          cp -a "$out/payload/store" "$out/probe-store"
+          (cd "$out/probe" && pnpm install --offline --frozen-lockfile --ignore-scripts --store-dir "$out/probe-store")
+          python3 - "$out/payload/source.json" <<'PY'
+          import json, os, sys
+          with open(sys.argv[1], 'w') as f:
+              json.dump(dict(kind='runtime-input-only', cache_key=os.environ['CACHE_KEY'],
+                             lock_git_blob=os.environ['LOCK'], git_source=os.environ['BASE'],
+                             node='20.20.2', pnpm='9.15.9', arch='linux-x64'), f, sort_keys=True)
+          PY
+          tar --sort=name -C "$out/payload" -czf "$out/artifact/public-pnpm-store.tar.gz" store source.json
+          test "$(stat -c %s "$out/artifact/public-pnpm-store.tar.gz")" -lt 480000000
+          (cd "$out/artifact" && sha256sum public-pnpm-store.tar.gz > SHA256SUMS)
+      - name: Upload only the verified package and checksum
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: audit-runtime-public-pnpm-lock-1c07fb4
+          path: ${{ runner.temp }/audit-dependency-export/artifact/
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
