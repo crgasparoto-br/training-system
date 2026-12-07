@@ -236,6 +236,53 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  standard_audit_transport:
+    name: Publish STANDARD Git objects for independent audit
+    needs: [standard_validation]
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.standard_validation.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Capture exact base and material Git objects
+        shell: bash
+        env:
+          AUDIT_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          AUDIT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          AUDIT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GIT_NO_REPLACE_OBJECTS: '1'
+        run: |
+          set -euo pipefail
+          [[ "$AUDIT_BASE_REF" == develop || "$AUDIT_BASE_REF" == main ]]
+          [[ "$AUDIT_BASE_SHA" =~ ^[a-f0-9]{40}$ && "$AUDIT_HEAD_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$GITHUB_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
+          test "$(git rev-parse HEAD)" = "$AUDIT_HEAD_SHA"
+          test "$(git cat-file -t "$AUDIT_BASE_SHA")" = commit
+          git merge-base "$AUDIT_BASE_SHA" "$AUDIT_HEAD_SHA" >/dev/null
+          mkdir "$RUNNER_TEMP/standard-audit-git"
+          git update-ref refs/ci-verification/base "$AUDIT_BASE_SHA"
+          git update-ref refs/ci-verification/head "$AUDIT_HEAD_SHA"
+          git bundle create "$RUNNER_TEMP/standard-audit-git/repository.bundle" refs/ci-verification/base refs/ci-verification/head
+          git bundle verify "$RUNNER_TEMP/standard-audit-git/repository.bundle"
+          printf '{"schemaVersion":1,"repository":"%s","baseRef":"%s","baseSha":"%s","headSha":"%s","runId":"%s"}\n' \
+            "$GITHUB_REPOSITORY" "$AUDIT_BASE_REF" "$AUDIT_BASE_SHA" "$AUDIT_HEAD_SHA" "$GITHUB_RUN_ID" \
+            > "$RUNNER_TEMP/standard-audit-git/manifest.json"
+      - name: Upload exact Git bundle for independent audit
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-git-bundle-${{ github.event.pull_request.head.sha }}
+          path: |
+            ${{ runner.temp }}/standard-audit-git/manifest.json
+            ${{ runner.temp }}/standard-audit-git/repository.bundle
+          if-no-files-found: error
+          retention-days: 14
+
   critical_validation:
     name: CRITICAL validation
     needs: [classify, merge_preview]
