@@ -769,7 +769,12 @@ describeDatabase('consolidated prescription operational release - issue 320', ()
         scopeKey: 'session',
         source: { kind: 'feedback', recordId: corrected.id, version: '2' },
         flags: { dizziness: { value: false, source: expect.any(Object) } },
-        numeric: { painLevel: { value: 8, source: expect.any(Object) } },
+        numeric: {
+          painLevel: { value: 8, source: { kind: 'feedback', recordId: corrected.id, version: '2' } },
+          postWorkoutPainLevel: {
+            value: 8, source: { kind: 'feedback', recordId: corrected.id, version: '2' },
+          },
+        },
         categorical: {
           fatigueLevel: { value: 'high', source: expect.any(Object) },
           sleepQuality: { value: 'poor', source: expect.any(Object) },
