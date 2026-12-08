@@ -734,6 +734,7 @@ export const agendaCopy = {
   loadError: 'Erro ao carregar agenda.',
   bookingCreateSuccess: 'Agendamento criado com sucesso.',
   bookingCreateError: 'Não foi possível criar o agendamento.',
+  bookingSavedRefreshError: 'Agendamento salvo, mas não foi possível atualizar a lista. Não é preciso salvar de novo.',
   bookingTimeZoneLabel: 'Fuso horário da reserva (opcional)',
   bookingTimeZoneHint: 'Use um nome IANA, como America/Sao_Paulo. Em branco, o fuso fica desconhecido.',
   bookingStatusSuccess: 'Status atualizado.',

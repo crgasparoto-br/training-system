@@ -36,12 +36,7 @@ beforeEach(() => {
   vi.mocked(agendaService.listSpaces).mockResolvedValue([]);
 });
 
-it('sends only the zone entered for this booking and labels the persisted result', async () => {
-  mockCreate.mockImplementationOnce(async () => {
-    vi.mocked(agendaService.listBookings).mockResolvedValueOnce([submitted]);
-    return submitted;
-  });
-  render(<Agenda />);
+async function selectBookingZone() {
   const zone = await screen.findByRole('textbox', { name: 'Fuso horário da reserva (opcional)' });
   expect(zone).toHaveValue('');
   const select = screen.getAllByRole('combobox').find((field) =>
@@ -49,7 +44,16 @@ it('sends only the zone entered for this booking and labels the persisted result
   if (!select) throw new Error('Seletor de aluno da reserva não encontrado.');
   fireEvent.change(select, { target: { value: aluno.id } });
   fireEvent.change(zone, { target: { value: 'America/Manaus' } });
-  const create = screen.getByRole('button', { name: 'Criar Agendamento' });
+  return { zone, create: screen.getByRole('button', { name: 'Criar Agendamento' }) };
+}
+
+it('sends only the zone entered for this booking and labels the persisted result', async () => {
+  mockCreate.mockImplementationOnce(async () => {
+    vi.mocked(agendaService.listBookings).mockResolvedValueOnce([submitted]);
+    return submitted;
+  });
+  render(<Agenda />);
+  const { zone, create } = await selectBookingZone();
   fireEvent.click(create);
   await waitFor(() => expect(mockCreate).toHaveBeenNthCalledWith(1, expect.objectContaining({
     alunoId: aluno.id, professorId: professor.id, bookingTimeZone: 'America/Manaus',
@@ -62,4 +66,37 @@ it('sends only the zone entered for this booking and labels the persisted result
   await waitFor(() => expect(mockCreate).toHaveBeenNthCalledWith(2, expect.objectContaining({
     bookingTimeZone: undefined,
   })));
+});
+
+
+it('clears the confirmed zone after a successful POST even if the list cannot refresh', async () => {
+  mockCreate.mockImplementationOnce(async () => {
+    vi.mocked(agendaService.listBookings).mockRejectedValueOnce(new Error('list temporarily unavailable'));
+    return submitted;
+  });
+  render(<Agenda />);
+  const { zone, create } = await selectBookingZone();
+
+  fireEvent.click(create);
+  await waitFor(() => expect(create).toBeEnabled());
+  expect(zone).toHaveValue('');
+  expect(screen.getByText(/Agendamento salvo, mas não foi possível atualizar a lista/)).toBeInTheDocument();
+  expect(mockCreate).toHaveBeenCalledTimes(1);
+
+  mockCreate.mockResolvedValueOnce({ ...submitted, bookingTimeZone: null });
+  fireEvent.click(create);
+  await waitFor(() => expect(mockCreate).toHaveBeenNthCalledWith(2, expect.objectContaining({
+    bookingTimeZone: undefined,
+  })));
+});
+
+it('keeps the explicitly chosen zone when the POST itself fails', async () => {
+  mockCreate.mockRejectedValueOnce(new Error('booking rejected'));
+  render(<Agenda />);
+  const { zone, create } = await selectBookingZone();
+
+  fireEvent.click(create);
+  expect(await screen.findByText('Não foi possível criar o agendamento.')).toBeInTheDocument();
+  expect(zone).toHaveValue('America/Manaus');
+  expect(agendaService.listBookings).toHaveBeenCalledTimes(1);
 });

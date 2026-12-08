@@ -147,9 +147,14 @@ export function Agenda() {
         fixedSlotId: bookingForm.bookingType === 'fixed_makeup' ? bookingForm.fixedSlotId || undefined : undefined,
         notes: bookingForm.notes || undefined,
       });
-      await reloadData();
+      // The POST is committed even if refreshing the list fails.
       setBookingForm((prev) => ({ ...prev, bookingTimeZone: '' }));
-      setSuccess(agendaCopy.bookingCreateSuccess);
+      try {
+        await reloadData();
+        setSuccess(agendaCopy.bookingCreateSuccess);
+      } catch {
+        setError(agendaCopy.bookingSavedRefreshError);
+      }
     } catch (err: any) {
       setError(err?.response?.data?.error || agendaCopy.bookingCreateError);
     } finally {
