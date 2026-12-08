@@ -100,3 +100,20 @@ it('keeps the explicitly chosen zone when the POST itself fails', async () => {
   expect(zone).toHaveValue('America/Manaus');
   expect(agendaService.listBookings).toHaveBeenCalledTimes(1);
 });
+
+it('locks the zone during a pending save and unlocks a blank field after success', async () => {
+  let finishSave = () => { throw new Error('POST não iniciado.'); };
+  mockCreate.mockImplementationOnce(() => new Promise((resolve) => {
+    finishSave = () => resolve(submitted);
+  }));
+  render(<Agenda />);
+  const { zone, create } = await selectBookingZone();
+
+  fireEvent.click(create);
+  expect(zone).toBeDisabled();
+  expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ bookingTimeZone: 'America/Manaus' }));
+
+  finishSave();
+  await waitFor(() => expect(zone).toBeEnabled());
+  expect(zone).toHaveValue('');
+});

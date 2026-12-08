@@ -366,6 +366,7 @@ export function Agenda() {
                 autoComplete="off"
                 spellCheck={false}
                 maxLength={90}
+                disabled={submitting}
                 value={bookingForm.bookingTimeZone}
                 onChange={(e) => setBookingForm((prev) => ({ ...prev, bookingTimeZone: e.target.value }))}
                 className="ts-form-control"
