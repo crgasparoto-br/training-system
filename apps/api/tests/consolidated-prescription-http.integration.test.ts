@@ -762,6 +762,51 @@ describeDatabase('consolidated prescription workflow HTTP integration with Postg
     });
   });
 
+  it('uses saved zones only over HTTP and still invalidates a stale booking revision', async () => {
+    const root = '/consolidated-prescriptions/alunos/' + alunoA;
+    const auth = 'Bearer ' + master.token;
+    const set = await createCapacitySet({
+      contractId: contractA, alunoId: alunoA, professorId: master.professor.id, goalId: goalA,
+    });
+    expect((await request(app).post(root).set('Authorization', auth)
+      .send(compositionPayload(set))).status).toBe(201);
+    const now = Date.now();
+    const date = new Date(now + 7 * 86_400_000).toISOString().slice(0, 10);
+    const common = {
+      contractId: contractA, alunoId: alunoA, professorId: master.professor.id,
+      bookingDate: new Date(date + 'T03:00:00.000Z'), bookingCivilDate: new Date(date + 'T00:00:00.000Z'),
+      endTime: '10:00', type: 'free' as const, status: 'scheduled' as const,
+    };
+    const [stored, missing] = await Promise.all([
+      prisma.agendaBooking.create({ data: { ...common, startTime: '08:00', bookingTimeZone: 'America/Manaus' } }),
+      prisma.agendaBooking.create({ data: { ...common, startTime: '09:00' } }),
+    ]);
+    const payload = {
+      expectedCurrentVersion: 1, windowStart: new Date(now).toISOString(),
+      windowEnd: new Date(now + 15 * 86_400_000).toISOString(), timeZone: null,
+      bindings: [stored, missing].map((row) => ({
+        bookingId: row.id, expectedBookingUpdatedAt: row.updatedAt.toISOString(),
+        capacityPrescriptionVersionId: set.cyclic.versionId,
+      })),
+    };
+    const submit = () => request(app).post(root + '/combined-future-temporal-preview').set('Authorization', auth).send(payload);
+    const verified = await submit();
+    expect(verified.status).toBe(200);
+    expect(verified.body.data).toMatchObject({
+      timeZone: null, timeZoneBasis: 'saved_bookings_only', coverage: 'partial',
+      mayConcludeNoConflict: false, changesWorkoutAutomatically: false, gaps: [],
+      mappedSessions: [
+        { bookingId: stored.id, startAtUtc: date + 'T12:00:00.000Z', timeZoneSource: 'booking' },
+        { bookingId: missing.id, proof: 'missing_booking_time_zone', startAtUtc: null, timeZoneSource: 'unavailable' },
+      ],
+    });
+    await prisma.agendaBooking.update({
+      where: { id: stored.id },
+      data: { bookingTimeZone: null, updatedAt: new Date(stored.updatedAt.getTime() + 1_000) },
+    });
+    expect((await submit()).status).toBe(409);
+  });
+
   it('discovers the civil UTC edge plus legacy rows across pages without including another tenant', async () => {
     const edge = new Date();
     edge.setUTCHours(10, 0, 0, 0);

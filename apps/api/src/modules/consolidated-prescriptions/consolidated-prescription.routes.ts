@@ -93,7 +93,7 @@ const futureTemporalPreviewSchema = z.object({
   expectedCurrentVersion: z.number().int().positive(),
   windowStart: z.string().datetime(),
   windowEnd: z.string().datetime(),
-  timeZone: z.string().min(1).max(90),
+  timeZone: z.string().min(1).max(90).nullable(),
   bindings: z.array(z.object({
     bookingId: z.string().trim().min(1).max(128),
     capacityPrescriptionVersionId: z.string().trim().min(1).max(128),

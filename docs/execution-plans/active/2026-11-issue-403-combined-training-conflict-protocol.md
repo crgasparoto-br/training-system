@@ -160,3 +160,18 @@ vínculo e versões antes de resolver cada horário.
 
 Não inferir fuso/UTC para registros antigos sem fonte, não retroalimentar
 disponibilidade, treino ou release, e não alterar regras clínicas nem a #534.
+
+### Prévia sem simulação obrigatória
+
+- Quando todos os vínculos selecionados têm fuso salvo, o painel pede apenas
+  os fusos das reservas, sem enviar o fuso do navegador como hipótese.
+- Uma seleção mista mantém a confirmação para simular horários sem fuso
+  salvo. Um pedido sem simulação deixa essas reservas sem horário comprovado.
+- O vínculo continua preso à versão da reserva durante a paginação. O servidor
+  rejeita revisões desatualizadas antes do cálculo. Cobertura permanece parcial.
+- [x] Casos novos diferenciam o comportamento anterior da correção na interface
+  e na rota HTTP com PostgreSQL descartável; regressões HTTP preservadas.
+- [ ] Obter CI e auditoria independente no candidato final. A evidência
+  histórica da #539 permanece separada e esta mudança não a substitui.
+
+Sem mudança de permissões, homologação, regras clínicas ou liberação de treino.

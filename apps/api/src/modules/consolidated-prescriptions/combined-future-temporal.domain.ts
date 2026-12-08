@@ -1,6 +1,7 @@
 /** #403: canonical civil appointment times are not UTC instants until an IANA zone resolves uniquely. */
 export type TemporalProofIssue =
   | 'invalid_booking_time_zone'
+  | 'missing_booking_time_zone'
   | 'invalid_source_date'
   | 'invalid_local_range'
   | 'nonexistent_local_time'

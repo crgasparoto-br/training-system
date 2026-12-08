@@ -136,7 +136,7 @@ describe('future temporal review UI binding', () => {
     const simulated = { ...response.mappedSessions[0], bookingId: 'booking-2',
       effectiveTimeZone: 'UTC', timeZoneSource: 'preview_assumption' as const };
     vi.mocked(consolidatedPrescriptionService.getFutureBookingCandidates).mockResolvedValueOnce([
-      bookings[0], { ...bookings[0], bookingId: 'booking-2' },
+      { ...bookings[0], bookingTimeZone: 'America/Manaus' }, { ...bookings[0], bookingId: 'booking-2' },
     ]);
     vi.mocked(consolidatedPrescriptionService.previewFutureTemporal).mockResolvedValueOnce({
       ...response, mappedSessions: [stored, simulated], gaps: [{
@@ -148,12 +148,40 @@ describe('future temporal review UI binding', () => {
     await user.click(screen.getByRole('button', { name: 'Consultar agendamentos futuros' }));
     await screen.findByText(/Agendamento: booking-2/);
     await user.click(bookingCheckbox('booking-1'));
+    expect(screen.getByRole('button', { name: 'Conferir intervalos futuros' })).toBeEnabled();
     await user.click(bookingCheckbox('booking-2'));
+    expect(screen.getByRole('button', { name: 'Conferir intervalos futuros' })).toBeDisabled();
     await user.click(screen.getByRole('checkbox', { name: /Confirmar fuso/ }));
     await user.click(screen.getByRole('button', { name: 'Conferir intervalos futuros' }));
     expect(await screen.findByText(/Fuso da reserva: America\/Manaus/)).toBeInTheDocument();
     expect(screen.getByText(/Simulação com fuso assumido/)).toBeInTheDocument();
     expect(screen.getByText(/Intervalo simulado: 3 h/)).toBeInTheDocument();
+  });
+
+  it('uses saved-zone selections across pages without assuming the browser zone', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-06T12:00:00.000Z'));
+    const user = userEvent.setup();
+    vi.mocked(consolidatedPrescriptionService.getFutureBookingCandidates)
+      .mockResolvedValueOnce(bookingPage(1, 80).map((item) => ({ ...item, bookingTimeZone: 'America/Manaus' })))
+      .mockResolvedValueOnce([{ ...bookings[0], bookingId: 'booking-81', bookingTimeZone: 'Asia/Tokyo' }]);
+    vi.mocked(consolidatedPrescriptionService.previewFutureTemporal).mockResolvedValueOnce({
+      ...response, timeZone: null, timeZoneBasis: 'saved_bookings_only',
+    });
+    render(page());
+    await user.click(screen.getByRole('button', { name: 'Consultar agendamentos futuros' }));
+    await screen.findByText(/Agendamento: booking-1 •/);
+    await user.click(bookingCheckbox('booking-1'));
+    await user.click(screen.getByRole('button', { name: /Próxima página/i }));
+    await screen.findByText(/Agendamento: booking-81 •/);
+    await user.click(bookingCheckbox('booking-81'));
+    expect(screen.getByRole('checkbox', { name: /Confirmar fuso/ })).not.toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Conferir intervalos futuros' }));
+    expect(consolidatedPrescriptionService.previewFutureTemporal).toHaveBeenCalledWith('student-a',
+      expect.objectContaining({ timeZone: null, bindings: ['booking-1', 'booking-81'].map((bookingId) => ({
+        bookingId, capacityPrescriptionVersionId: 'cyclic-v1', expectedBookingUpdatedAt: bookings[0].sourceUpdatedAt,
+      })) }));
+    expect(await screen.findByText(/Somente fusos salvos, sem simulação/)).toBeInTheDocument();
   });
 
   it('R-539-01 preserves bookings and their source revisions across pages 1 and 2 in one preview', async () => {

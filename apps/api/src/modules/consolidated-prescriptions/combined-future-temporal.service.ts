@@ -57,7 +57,7 @@ function mayStartInWindow(
 }
 function bookingTemporalEvidence(
   booking: { bookingCivilDate: Date | null; bookingTimeZone?: string | null; startTime: string; endTime: string },
-  previewZone: string
+  previewZone: string | null
 ): { time: ReturnType<typeof resolveAgendaBookingUtc>; zone: string | null; source: FutureTemporalZoneSource } {
   if (!canonicalCivilDay(booking.bookingCivilDate)) {
     return { time: { status: 'unverified', reason: 'invalid_source_date' }, zone: null, source: 'unavailable' };
@@ -71,6 +71,9 @@ function bookingTemporalEvidence(
       if (!(error instanceof FutureTemporalInputError)) throw error;
       return { time: { status: 'unverified', reason: 'invalid_booking_time_zone' }, zone: null, source: 'unavailable' };
     }
+  }
+  if (zone === null) {
+    return { time: { status: 'unverified', reason: 'missing_booking_time_zone' }, zone: null, source: 'unavailable' };
   }
   const time = resolveAgendaBookingUtc(booking.bookingCivilDate, booking.startTime, booking.endTime, zone);
   return { time, zone, source };
@@ -147,7 +150,7 @@ export function createCombinedFutureTemporalService(client: PrismaClient = prism
     async preview(context: Context, command: FutureTemporalPreviewCommand, now = new Date()):
       Promise<FutureTemporalPreview> {
       const { from, to } = assertFutureWindow(command.windowStart, command.windowEnd, now);
-      const zone = canonicalTimeZone(command.timeZone);
+      const zone = command.timeZone === null ? null : canonicalTimeZone(command.timeZone);
       if (!Number.isInteger(command.expectedCurrentVersion) || command.expectedCurrentVersion < 1 ||
           !Array.isArray(command.bindings) || command.bindings.length > MAX_BOOKINGS * 4) {
         invalid('Versão ou vínculos de agenda inválidos.');
@@ -284,7 +287,7 @@ export function createCombinedFutureTemporalService(client: PrismaClient = prism
       return {
         protocolVersion: COMBINED_CONFLICT_PROTOCOL_VERSION,
         assemblyVersionId: current.id, assemblyVersion: command.expectedCurrentVersion,
-        timeZone: zone, timeZoneBasis: 'explicit_preview_assumption',
+        timeZone: zone, timeZoneBasis: zone === null ? 'saved_bookings_only' : 'explicit_preview_assumption',
         coverage: 'partial',
         state: evaluated.state,
         temporalEvidenceStatus: mappedSessions.length > 0 &&

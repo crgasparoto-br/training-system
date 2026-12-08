@@ -191,6 +191,24 @@ describe('#403 future preview strict source binding', () => {
     expect(result.changesWorkoutAutomatically).toBe(false);
   });
 
+  it('never falls back when the request asks for saved zones only', async () => {
+    const db = mockDb();
+    db.agendaBooking.findMany.mockResolvedValueOnce([
+      { ...booking('booking-1', '2026-11-10', '08:00', '09:00'), bookingTimeZone: 'America/Manaus' },
+      booking('booking-2', '2026-11-11', '10:00', '11:00'),
+    ]);
+    const result = await create(db).preview(scope, { ...command, timeZone: null }, now);
+    expect(result).toMatchObject({
+      timeZone: null, timeZoneBasis: 'saved_bookings_only', temporalEvidenceStatus: 'insufficient_data',
+      coverage: 'partial', mayConcludeNoConflict: false, changesWorkoutAutomatically: false,
+      mappedSessions: [
+        { startAtUtc: '2026-11-10T12:00:00.000Z', timeZoneSource: 'booking' },
+        { startAtUtc: null, endAtUtc: null, timeZoneSource: 'unavailable', proof: 'missing_booking_time_zone' },
+      ],
+      gaps: [],
+    });
+  });
+
   it('keeps a simulation-only capacity out of the aggregate source coverage', async () => {
     const db = mockDb();
     db.agendaBooking.findMany.mockResolvedValueOnce([

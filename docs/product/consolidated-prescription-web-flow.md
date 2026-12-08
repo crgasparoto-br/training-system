@@ -235,7 +235,9 @@ sessões futuras**, separada da leitura clínica histórica. Apenas perfis com
 `plans.consolidatedPrescriptions.view`, escopo do aluno/contrato
 e acesso à tela `agenda` conseguem consultar a lista mínima
 de agendamentos futuros. O professor escolhe as capacidades associadas a
-cada agendamento e confirma o fuso IANA usado apenas para simulação. A API valida os vínculos contra
+cada agendamento e confirma um fuso IANA somente se a seleção incluir
+reservas sem fuso salvo. Se todas apresentarem fuso salvo na consulta, a
+solicitação usa `timeZone: null` (sem simulação). A API valida os vínculos contra
 os blocos canônicos da versão persistida, a revisão de cada agendamento e
 as fontes das prescrições. Os agendamentos da mesma data **não** são
 atribuídos automaticamente a exercícios/capacidades. Nenhum sinal de saúde
@@ -259,6 +261,8 @@ identifica a fonte como `booking`. O fuso fornecido para a prévia só serve
 para simular reservas com data civil válida e sem fuso salvo
 (`preview_assumption`); suas simulações não são observações para regras
 clínicas nem contam como capacidade com horário comprovado na cobertura.
+Com `timeZone: null`, uma reserva sem fuso permanece sem instantes
+comprovados, sem recorrer à configuração do navegador ou do servidor.
 Um fuso salvo inválido não cai na hipótese da prévia. Um intervalo
 que dependa de qualquer hipótese aparece como simulado. Nenhuma zona é
 inferida da configuração do contrato ou usada para reescrever a reserva.
