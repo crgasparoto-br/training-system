@@ -273,8 +273,9 @@ export function createCombinedFutureTemporalService(client: PrismaClient = prism
           timeZoneSource: ordered[i - 1].fromBooking && ordered[i].fromBooking ? 'booking' : 'preview_assumption',
         });
       }
-      const bound = new Set(mappedSessions.filter((item) => item.proof === 'verified')
-        .map((item) => item.capacityPrescriptionVersionId));
+      const sourceVerified = mappedSessions.filter((item) =>
+        item.proof === 'verified' && item.timeZoneSource === 'booking');
+      const bound = new Set(sourceVerified.map((item) => item.capacityPrescriptionVersionId));
       const evaluated = evaluateCombinedTrainingConflicts({
         alunoId: context.alunoId, contractId: context.contractId,
         windowStart: from.toISOString(), windowEnd: to.toISOString(),
@@ -287,7 +288,7 @@ export function createCombinedFutureTemporalService(client: PrismaClient = prism
         coverage: 'partial',
         state: evaluated.state,
         temporalEvidenceStatus: mappedSessions.length > 0 &&
-          mappedSessions.every((item) => item.proof === 'verified')
+          sourceVerified.length === mappedSessions.length
           ? 'verified_bindings_only' : 'insufficient_data',
         mappedSessions, gaps,
         unlinkedCapacities: blocks.filter((block) => !bound.has(block.capacityPrescriptionVersionId))

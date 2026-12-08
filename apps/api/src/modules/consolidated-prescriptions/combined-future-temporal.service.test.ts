@@ -156,14 +156,14 @@ describe('#403 future preview strict source binding', () => {
       coverage: 'partial', mayConcludeNoConflict: false,
       changesWorkoutAutomatically: false,
       timeZone: 'UTC', timeZoneBasis: 'explicit_preview_assumption',
-      temporalEvidenceStatus: 'verified_bindings_only',
+      temporalEvidenceStatus: 'insufficient_data',
     });
     expect(preview.mappedSessions.map((item) => item.proof)).toEqual(['verified', 'verified']);
     expect(preview.gaps).toEqual([{
       previousBookingId: 'booking-1', nextBookingId: 'booking-2',
       hoursFromEndToStart: 25, overlapsInTime: false, timeZoneSource: 'preview_assumption',
     }]);
-    expect(preview.unlinkedCapacities).toEqual(['flexibility', 'balance']);
+    expect(preview.unlinkedCapacities).toEqual([...capacities]);
     expect(db.agendaBooking.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: { in: ['booking-1', 'booking-2'] }, contractId: 'tenant-a', alunoId: 'student-a' },
     }));
@@ -185,8 +185,42 @@ describe('#403 future preview strict source binding', () => {
       previousBookingId: 'booking-2', nextBookingId: 'booking-1',
       hoursFromEndToStart: 12, timeZoneSource: 'booking',
     }]);
+    expect(result.temporalEvidenceStatus).toBe('verified_bindings_only');
+    expect(result.unlinkedCapacities).toEqual(['flexibility', 'balance']);
     expect(result.mayConcludeNoConflict).toBe(false);
     expect(result.changesWorkoutAutomatically).toBe(false);
+  });
+
+  it('keeps a simulation-only capacity out of the aggregate source coverage', async () => {
+    const db = mockDb();
+    db.agendaBooking.findMany.mockResolvedValueOnce([
+      { ...booking('booking-1', '2026-11-10', '08:00', '09:00'), bookingTimeZone: 'America/Manaus' },
+      booking('booking-2', '2026-11-11', '10:00', '11:00'),
+    ]);
+    const result = await create(db).preview(scope, command, now);
+    expect(result.mappedSessions).toMatchObject([
+      { capacity: 'resisted', timeZoneSource: 'booking' },
+      { capacity: 'cyclic', timeZoneSource: 'preview_assumption', proof: 'verified' },
+    ]);
+    expect(result.temporalEvidenceStatus).toBe('insufficient_data');
+    expect(result.unlinkedCapacities).toEqual(['cyclic', 'flexibility', 'balance']);
+    expect(result.gaps[0].timeZoneSource).toBe('preview_assumption');
+  });
+
+  it('rejects an explicitly selected row outside the requested future window without returning a partial batch', async () => {
+    const db = mockDb();
+    const records = [
+      { ...booking('booking-1', '2026-11-10', '07:15', '08:00'), bookingTimeZone: 'America/Sao_Paulo' },
+      booking('booking-2', '2026-11-10', '11:00', '11:30'),
+    ];
+    db.agendaBooking.findMany.mockResolvedValue(records);
+    const range = { ...command, windowStart: '2026-11-10T10:00:00.000Z', windowEnd: '2026-11-10T12:00:00.000Z' };
+    const safe = await create(db).preview(scope, range, now);
+    expect(safe.mappedSessions.map((item) => item.startAtUtc)).toEqual([
+      '2026-11-10T10:15:00.000Z', '2026-11-10T11:00:00.000Z',
+    ]);
+    await expect(create(db).preview(scope, { ...range, timeZone: 'America/Sao_Paulo' }, now))
+      .rejects.toMatchObject({ code: 'INVALID_INPUT', message: expect.stringContaining('período solicitado') });
   });
 
   it('keeps invalid saved zones and ambiguous saved wall times unresolved rather than substituting the hypothesis', async () => {

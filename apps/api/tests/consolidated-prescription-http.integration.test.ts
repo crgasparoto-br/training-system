@@ -471,7 +471,7 @@ describeDatabase('consolidated prescription workflow HTTP integration with Postg
       state: 'no_active_rules', coverage: 'partial', mayConcludeNoConflict: false,
       changesWorkoutAutomatically: false, timeZone: 'UTC',
       assemblyVersionId: created.body.data.latestVersion.id,
-      temporalEvidenceStatus: 'verified_bindings_only',
+      temporalEvidenceStatus: 'insufficient_data',
     });
     expect(preview.body.data.mappedSessions).toHaveLength(2);
     expect(preview.body.data.mappedSessions.every((item: { proof: string }) => item.proof === 'verified')).toBe(true);
@@ -729,7 +729,7 @@ describeDatabase('consolidated prescription workflow HTTP integration with Postg
     expect(preview.body.data.mappedSessions).toHaveLength(3);
     expect(preview.body.data.mappedSessions.every((item: { proof: string }) => item.proof === 'verified')).toBe(true);
     expect(preview.body.data).toMatchObject({
-      temporalEvidenceStatus: 'verified_bindings_only',
+      temporalEvidenceStatus: 'insufficient_data',
       state: 'no_active_rules', coverage: 'partial', mayConcludeNoConflict: false,
     });
 

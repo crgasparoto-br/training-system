@@ -258,9 +258,13 @@ explicitamente salvo na reserva, a API calcula o horário com esse fuso e
 identifica a fonte como `booking`. O fuso fornecido para a prévia só serve
 para simular reservas com data civil válida e sem fuso salvo
 (`preview_assumption`); suas simulações não são observações para regras
-clínicas. Um fuso salvo inválido não cai na hipótese da prévia. Um intervalo
+clínicas nem contam como capacidade com horário comprovado na cobertura.
+Um fuso salvo inválido não cai na hipótese da prévia. Um intervalo
 que dependa de qualquer hipótese aparece como simulado. Nenhuma zona é
 inferida da configuração do contrato ou usada para reescrever a reserva.
+O POST rejeita a seleção inteira se um início convertido cair fora da janela
+UTC solicitada; para avaliar os demais agendamentos, retire esse vínculo
+ou ajuste a janela e confirme novamente.
 
 **Consulta de agenda densa (A-539-003/004):** a lista permite avançar e
 retroceder em páginas de até 80 agendamentos, sem carregar ou vincular todos
