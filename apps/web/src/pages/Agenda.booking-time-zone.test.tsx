@@ -102,7 +102,7 @@ it('keeps the explicitly chosen zone when the POST itself fails', async () => {
 });
 
 it('locks the zone during a pending save and unlocks a blank field after success', async () => {
-  let finishSave = () => { throw new Error('POST não iniciado.'); };
+  let finishSave: () => void = () => { throw new Error('POST não iniciado.'); };
   mockCreate.mockImplementationOnce(() => new Promise((resolve) => {
     finishSave = () => resolve(submitted);
   }));
