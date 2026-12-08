@@ -1008,6 +1008,8 @@ model AgendaBooking {
   bookingDate DateTime
   // Authoritative civil day for new bookings; null means legacy/unverified origin.
   bookingCivilDate DateTime? @db.Date
+  // IANA zone explicitly supplied when creating this booking; null means unknown.
+  bookingTimeZone String?
   startTime   String
   endTime     String
   type        AgendaBookingType   @default(free) @map("bookingType")

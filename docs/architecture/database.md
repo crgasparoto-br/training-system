@@ -260,6 +260,16 @@ quando a origem canônica é ausente, sem expor um dia possivelmente errado em
 servidores UTC positivos. A prévia permanece read-only, não grava associação,
 não altera liberação e não ativa regra clínica antes de #534.
 
+A migration `20261208115300_issue_403_booking_time_zone` acrescenta
+`AgendaBooking.bookingTimeZone TEXT NULL`. O mesmo POST grava o nome IANA
+explicitamente informado com o dia civil, para reserva livre ou reposição;
+clientes que omitem o campo continuam compatíveis. A origem permanece
+desconhecida para registros antigos ou novos sem fuso. Não há valor padrão,
+backfill ou mudança no PATCH de status. Um fuso gravado é a origem declarada
+da hora civil da reserva, não prova por si só que a hora existe, é única ou
+que determinado intervalo está livre. A disponibilidade e a prévia da
+Montagem continuam usando seus contratos anteriores.
+
 ## Curadoria e histórico do catálogo (#394)
 
 O schema `apps/api/prisma/schema.prisma` define `ExerciseLibrary.curationStatus`,
