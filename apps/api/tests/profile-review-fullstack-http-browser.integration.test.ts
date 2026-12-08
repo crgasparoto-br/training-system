@@ -291,7 +291,16 @@ async function setLabeledValue(page: Page, labelText: string, value: string) {
       ) {
         target.focus();
         if (document.activeElement !== target) throw new Error(`Foco indisponível: ${label}`);
-        return 'keyboard';
+        // A seleção nativa independe do atalho do sistema e precisa abranger
+        // todo o valor anterior antes da digitação real.
+        if (target.selectionStart !== null) {
+          target.select();
+          if (target.selectionStart !== 0 || target.selectionEnd !== target.value.length) {
+            throw new Error(`Seleção incompleta do campo: ${label}`);
+          }
+          return 'keyboard-selected';
+        }
+        return 'keyboard-shortcut';
       }
 
       // Campos estruturados, como date, precisam preservar o valor ISO.
@@ -311,14 +320,26 @@ async function setLabeledValue(page: Page, labelText: string, value: string) {
     { labelText, value }
   );
 
-  if (interaction === 'keyboard') {
+  if (interaction === 'keyboard-shortcut') {
     await page.keyboard.down('Control');
     try {
       await page.keyboard.press('A');
     } finally {
       await page.keyboard.up('Control');
     }
+  }
+  if (interaction !== 'setter') {
     await page.keyboard.type(value);
+    await page.waitForFunction(
+      ({ labelText: label, value: expected }) => {
+        const active = document.activeElement;
+        return active instanceof HTMLInputElement &&
+          Array.from(active.labels ?? []).some((element) => element.textContent?.trim() === label) &&
+          active.value === expected;
+      },
+      { timeout: 10_000 },
+      { labelText, value }
+    );
   }
 }
 
