@@ -106,6 +106,8 @@ export interface AgendaBooking {
   bookingType: AgendaBookingType;
   status: AgendaBookingStatus;
   bookingDate: string;
+  bookingCivilDate?: string | null;
+  bookingTimeZone?: string | null;
   startTime: string;
   endTime: string;
   notes?: string | null;
@@ -143,6 +145,7 @@ export const agendaService = {
     alunoId: string;
     professorId: string;
     bookingDate: string;
+    bookingTimeZone?: string;
     startTime: string;
     endTime: string;
     bookingType: AgendaBookingType;

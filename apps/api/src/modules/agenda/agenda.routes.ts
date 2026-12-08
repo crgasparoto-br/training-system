@@ -72,6 +72,7 @@ const createBookingSchema = z.object({
   alunoId: z.string().cuid(),
   professorId: z.string().cuid(),
   bookingDate: dateString,
+  bookingTimeZone: z.string().max(90).optional(),
   startTime: hhmm,
   endTime: hhmm,
   spaceId: z.string().cuid().optional(),

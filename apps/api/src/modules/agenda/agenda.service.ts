@@ -1,5 +1,6 @@
 import { prismaRuntimeClient } from '../../common/prisma-runtime-client.js';
 import { parseBookingCivilDate } from './booking-civil-date.js';
+import { parseBookingTimeZone } from './booking-time-zone.js';
 import { type AgendaBookingStatus, type AgendaBookingType } from '@prisma/client';
 import {
   checkFixedScheduleAvailability,
@@ -332,6 +333,7 @@ export const agendaService = {
       professorId: string;
       bookingDate: Date;
       bookingCivilDate: string;
+      bookingTimeZone?: string;
       startTime: string;
       endTime: string;
       spaceId?: string;
@@ -342,6 +344,7 @@ export const agendaService = {
   ) {
     const bookingDate = toDateOnly(data.bookingDate);
     const bookingCivilDate = parseBookingCivilDate(data.bookingCivilDate);
+    const bookingTimeZone = parseBookingTimeZone(data.bookingTimeZone);
     const startTime = normalizeTime(data.startTime);
     const endTime = normalizeTime(data.endTime);
     ensureTimeRange(startTime, endTime);
@@ -451,6 +454,7 @@ export const agendaService = {
         professorId: data.professorId,
         bookingDate,
         bookingCivilDate,
+        bookingTimeZone,
         startTime,
         endTime,
         spaceId: data.spaceId,

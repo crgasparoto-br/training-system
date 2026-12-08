@@ -126,3 +126,22 @@ A integração não incluiu ativação de regras clínicas.
 
 Nenhuma mudança nas regras clínicas combinadas (`ACTIVE_COMBINED_CONFLICT_RULES_V1=[]`),
 na aprovação ou na liberação da Montagem Consolidada.
+
+## Fuso civil informado por reserva (08/12/2026)
+
+Base de trabalho: `develop` em `1e9a209b536f9ef73a9b2e3aa6745d3a2a974371`.
+Decisão de produto: uma empresa pode ter reservas em fusos diferentes; um
+fuso sugerido pela empresa nunca é confirmação de uma reserva. Não há
+configuração canônica de sugestão nesta etapa.
+
+- Formulário existente da Agenda, sem nova tela ou permissão: campo opcional
+  com rótulo e ajuda, depois do horário, em uma linha de largura inteira para
+  não comprimir os horários em telas estreitas. A ação de criar continua única.
+- O POST autenticado valida um identificador IANA informado e o grava na
+  mesma inserção e no mesmo contrato do dia civil. Ausência permanece
+  desconhecida; não preencher a partir do navegador, servidor, espaço ou endereço.
+- Validar livre/reposição, fusos diferentes, cliente legado, entrada inválida,
+  isolamento e mudança só de status. A migração não altera registros anteriores.
+- Etapas separadas: eventual configuração de sugestão, comparação de conflitos
+  em UTC, consumo como fonte pela prévia e aprovação independente. Esta fase
+  não muda a política atual de disponibilidade, prévia, liberação ou #534.

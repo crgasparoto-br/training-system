@@ -47,6 +47,7 @@ export function Agenda() {
     alunoId: '',
     professorId: '',
     bookingDate: toDateInput(today),
+    bookingTimeZone: '',
     startTime: '08:00',
     endTime: '09:00',
     bookingType: 'free' as AgendaBookingType,
@@ -138,6 +139,7 @@ export function Agenda() {
         alunoId: bookingForm.alunoId,
         professorId: bookingForm.professorId,
         bookingDate: bookingForm.bookingDate,
+        bookingTimeZone: bookingForm.bookingTimeZone.trim() || undefined,
         startTime: bookingForm.startTime,
         endTime: bookingForm.endTime,
         bookingType: bookingForm.bookingType,
@@ -145,8 +147,14 @@ export function Agenda() {
         fixedSlotId: bookingForm.bookingType === 'fixed_makeup' ? bookingForm.fixedSlotId || undefined : undefined,
         notes: bookingForm.notes || undefined,
       });
-      await reloadData();
-      setSuccess(agendaCopy.bookingCreateSuccess);
+      // The POST is committed even if refreshing the list fails.
+      setBookingForm((prev) => ({ ...prev, bookingTimeZone: '' }));
+      try {
+        await reloadData();
+        setSuccess(agendaCopy.bookingCreateSuccess);
+      } catch {
+        setError(agendaCopy.bookingSavedRefreshError);
+      }
     } catch (err: any) {
       setError(err?.response?.data?.error || agendaCopy.bookingCreateError);
     } finally {
@@ -347,6 +355,27 @@ export function Agenda() {
               <input type="time" value={bookingForm.endTime} onChange={(e) => setBookingForm((prev) => ({ ...prev, endTime: e.target.value }))} className="ts-form-control" />
             </div>
 
+            <div className="space-y-1">
+              <label htmlFor="agenda-booking-time-zone" className="block text-sm font-medium">
+                {agendaCopy.bookingTimeZoneLabel}
+              </label>
+              <input
+                id="agenda-booking-time-zone"
+                type="text"
+                aria-describedby="agenda-booking-time-zone-hint"
+                autoComplete="off"
+                spellCheck={false}
+                maxLength={90}
+                disabled={submitting}
+                value={bookingForm.bookingTimeZone}
+                onChange={(e) => setBookingForm((prev) => ({ ...prev, bookingTimeZone: e.target.value }))}
+                className="ts-form-control"
+              />
+              <p id="agenda-booking-time-zone-hint" className="text-xs text-muted-foreground">
+                {agendaCopy.bookingTimeZoneHint}
+              </p>
+            </div>
+
             <select value={bookingForm.spaceId} onChange={(e) => setBookingForm((prev) => ({ ...prev, spaceId: e.target.value }))} className="ts-form-control">
               <option value="">{agendaCopy.noSpaceDefined}</option>
               {spaces.filter((space) => space.isActive).map((space) => (
@@ -535,7 +564,10 @@ export function Agenda() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-sm">
                     <strong>{booking.aluno.user.profile.name}</strong> com {booking.professor.user.profile.name} em{' '}
-                    {new Date(booking.bookingDate).toLocaleDateString('pt-BR')} - {booking.startTime}-{booking.endTime}
+                    {booking.bookingTimeZone && booking.bookingCivilDate
+                      ? new Date(booking.bookingCivilDate).toLocaleDateString('pt-BR', { timeZone: 'UTC' })
+                      : new Date(booking.bookingDate).toLocaleDateString('pt-BR')} - {booking.startTime}-{booking.endTime}
+                    {booking.bookingTimeZone ? ` (${booking.bookingTimeZone})` : ''}
                     {booking.space ? ` - ${booking.space.name}` : ''}
                     <span className="ml-2 text-xs text-muted-foreground">
                       [{booking.bookingType === 'fixed_makeup' ? 'Reposição' : 'Livre'}]

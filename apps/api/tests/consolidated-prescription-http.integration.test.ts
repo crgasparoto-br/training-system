@@ -595,6 +595,60 @@ describeDatabase('consolidated prescription workflow HTTP integration with Postg
     expect(crossTenant.status).toBe(404);
   });
 
+  it('PR #597 reads booking zones from PostgreSQL without crossing contract ownership', async () => {
+    const aluno = await prisma.aluno.create({ data: {
+      contractId: contractA, professorId: master.professor.id, status: StudentLifecycleStatus.ACTIVE_STUDENT,
+    } });
+    const other = await prisma.aluno.create({ data: {
+      contractId: contractB, professorId: tenantB.professor.id, status: StudentLifecycleStatus.ACTIVE_STUDENT,
+    } });
+    const civilDay = '2030-02-04';
+    const civilDate = new Date(`${civilDay}T00:00:00.000Z`);
+    await prisma.professorAvailability.createMany({ data: [master, tenantB].map(({ professor }) => ({
+      professorId: professor.id, dayOfWeek: civilDate.getUTCDay() || 7,
+      startTime: '07:00', endTime: '12:00',
+    })) });
+    const legacy = await prisma.agendaBooking.create({ data: {
+      contractId: contractA, alunoId: aluno.id, professorId: master.professor.id,
+      bookingDate: new Date(`${civilDay}T00:00:00`), startTime: '10:00', endTime: '11:00', type: 'free',
+    } });
+    const post = (actor: typeof master, alunoId: string, times: { startTime: string; endTime: string },
+      bookingTimeZone?: string) => request(app).post('/agenda/bookings')
+      .set('Authorization', 'Bearer ' + actor.token)
+      .send({ alunoId, professorId: actor.professor.id, bookingDate: civilDay, ...times,
+        bookingType: 'free', ...(bookingTimeZone === undefined ? {} : { bookingTimeZone }),
+      });
+    const first = { startTime: '08:00', endTime: '09:00' };
+    const zoned = await post(master, aluno.id, first, 'America/Manaus').expect(201);
+    const unspecified = await post(master, aluno.id, { startTime: '09:00', endTime: '10:00' }).expect(201);
+    const ownedByB = await post(tenantB, other.id, first, 'Pacific/Kiritimati').expect(201);
+
+    await post(tenantB, aluno.id, first, 'America/Sao_Paulo').expect(400);
+    await request(app).patch(`/agenda/bookings/${zoned.body.data.id}/status`)
+      .set('Authorization', 'Bearer ' + tenantB.token).send({ status: 'completed' }).expect(400);
+    const visible = (actor: typeof master) => request(app).get('/agenda/bookings')
+      .query({ dateFrom: civilDay, dateTo: civilDay })
+      .set('Authorization', 'Bearer ' + actor.token).expect(200);
+    expect((await visible(master)).body.data).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: zoned.body.data.id, bookingTimeZone: 'America/Manaus' }),
+      expect.objectContaining({ id: unspecified.body.data.id, bookingTimeZone: null }),
+      expect.objectContaining({ id: legacy.id, bookingCivilDate: null, bookingTimeZone: null }),
+    ]));
+    expect((await visible(tenantB)).body.data.map((row: { id: string }) => row.id)).toEqual([ownedByB.body.data.id]);
+
+    const rows = await prisma.agendaBooking.findMany({
+      where: { contractId: { in: [contractA, contractB] } },
+      select: { id: true, contractId: true, bookingCivilDate: true, bookingTimeZone: true, status: true },
+    });
+    expect(rows).toHaveLength(4);
+    expect(rows).toEqual(expect.arrayContaining([
+      { id: zoned.body.data.id, contractId: contractA, bookingCivilDate: civilDate, bookingTimeZone: 'America/Manaus', status: 'scheduled' },
+      { id: unspecified.body.data.id, contractId: contractA, bookingCivilDate: civilDate, bookingTimeZone: null, status: 'scheduled' },
+      { id: legacy.id, contractId: contractA, bookingCivilDate: null, bookingTimeZone: null, status: 'scheduled' },
+      { id: ownedByB.body.data.id, contractId: contractB, bookingCivilDate: civilDate, bookingTimeZone: 'Pacific/Kiritimati', status: 'scheduled' },
+    ]));
+  });
+
   it('A-539-002 persists the source civil date through Agenda POST and future GET/preview in three host zones', async () => {
     const aluno = await prisma.aluno.create({ data: {
       contractId: contractA, professorId: master.professor.id,
