@@ -8,6 +8,8 @@ export interface FutureTemporalBookingCandidate {
   startTime: string;
   endTime: string;
   sourceUpdatedAt: string;
+  /** Zone explicitly stored on the reservation, never inferred. */
+  bookingTimeZone?: string | null;
 }
 export interface FutureTemporalBinding {
   bookingId: string;
@@ -22,7 +24,8 @@ export interface FutureTemporalPreviewCommand {
   bindings: FutureTemporalBinding[];
 }
 export type FutureTemporalProof = 'verified' | 'invalid_source_date' | 'invalid_local_range'
-  | 'nonexistent_local_time' | 'ambiguous_local_time';
+  | 'nonexistent_local_time' | 'ambiguous_local_time' | 'invalid_booking_time_zone';
+export type FutureTemporalZoneSource = 'booking' | 'preview_assumption' | 'unavailable';
 export interface FutureTemporalMappedSession {
   bookingId: string;
   bookingVersion: string;
@@ -33,12 +36,15 @@ export interface FutureTemporalMappedSession {
   startAtUtc: string | null;
   endAtUtc: string | null;
   proof: FutureTemporalProof;
+  effectiveTimeZone?: string | null;
+  timeZoneSource?: FutureTemporalZoneSource;
 }
 export interface FutureTemporalGap {
   previousBookingId: string;
   nextBookingId: string;
   hoursFromEndToStart: number;
   overlapsInTime: boolean;
+  timeZoneSource?: 'booking' | 'preview_assumption';
 }
 export interface FutureTemporalPreview {
   protocolVersion: 'combined-conflict-v1';

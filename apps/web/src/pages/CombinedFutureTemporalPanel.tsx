@@ -10,6 +10,7 @@ import { Button } from '../components/ui/Button';
 import { consolidatedPrescriptionService } from '../services/consolidated-prescription.service';
 
 const reasonLabels = {
+  invalid_booking_time_zone: 'fuso salvo inválido',
   invalid_source_date: 'A data armazenada na agenda não é uma data civil UTC canônica.',
   invalid_local_range: 'O horário registrado na agenda é inválido.',
   nonexistent_local_time: 'O horário não existe nesse fuso devido à mudança de relógio.',
@@ -332,7 +333,7 @@ export function CombinedFutureTemporalPanel({
                     </div>
                   )}
                   <label className="block text-sm font-medium" htmlFor="future-temporal-time-zone">
-                    Fuso IANA da agenda (confirmação profissional)
+                    Fuso IANA para simulação
                   </label>
                   <input id="future-temporal-time-zone" type="text"
                     className="ts-input w-full max-w-xs"
@@ -343,7 +344,7 @@ export function CombinedFutureTemporalPanel({
                     <input type="checkbox" checked={timeZoneConfirmed} onChange={(e) => {
                       setTimeZoneConfirmed(e.target.checked); setPreview(null);
                     }} />
-                    Confirmei que o fuso IANA informado corresponde à agenda destes agendamentos.
+                    Confirmar fuso para simular as reservas sem fuso salvo.
                   </label>
                   <Button type="button" size="sm" variant="outline"
                     disabled={dirty || loading !== null || !timeZoneConfirmed || bindings.length === 0}
@@ -363,19 +364,21 @@ export function CombinedFutureTemporalPanel({
                       </div>
                       <p className="text-xs">
                         Versão da montagem v{result.assemblyVersion} • Fuso assumido: {result.timeZone}
-                        {' • '}Cobertura parcial, independentemente dos vínculos apresentados.
+                        {' • '}A hipótese só vale para reservas sem fuso registrado. Cobertura parcial.
                       </p>
                       {result.mappedSessions.map((item) => (
                         <p key={item.bookingId + ':' + item.capacityPrescriptionVersionId} className="break-all text-xs">
                           {item.capacity} v{item.capacityVersion} • Agendamento {item.bookingId} • Fonte {item.bookingVersion}
                           {' • '}{item.proof === 'verified'
-                            ? item.startAtUtc + ' — ' + item.endAtUtc
+                            ? (item.timeZoneSource === 'booking'
+                              ? 'Fuso da reserva: ' + item.effectiveTimeZone + ' • '
+                              : 'Simulação com fuso assumido • ') + item.startAtUtc + ' — ' + item.endAtUtc
                             : 'Horário não comprovado: ' + reasonLabels[item.proof]}
                         </p>
                       ))}
                       {result.gaps.map((gap) => (
                         <p key={gap.previousBookingId + ':' + gap.nextBookingId} className="text-xs">
-                          Intervalo observado entre agendamentos: {gap.hoursFromEndToStart} h
+                          {gap.timeZoneSource === 'booking' ? 'Intervalo pelos fusos das reservas' : 'Intervalo simulado'}: {gap.hoursFromEndToStart} h
                           {gap.overlapsInTime ? ' (sobreposição cronológica)' : ''}
                           {' • '}sem classificação clínica
                         </p>
@@ -386,9 +389,9 @@ export function CombinedFutureTemporalPanel({
                         </p>
                       )}
                       <p className="text-xs text-amber-900">
-                        O fuso não é cadastrado como autoridade do contrato e a seleção não é persistida.
-                        Horários comprovados se referem apenas aos agendamentos vinculados nesta consulta;
-                        outros treinos podem existir. Não conclua que não há riscos.
+                        A hipótese da prévia não altera o fuso salvo, o horário da reserva nem o treino.
+                        A consulta só abrange os agendamentos vinculados. Outros treinos podem existir.
+                        Não conclua que não há riscos.
                       </p>
                     </div>
                   )}

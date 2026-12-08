@@ -97,6 +97,41 @@ describe('#403 future preview strict source binding', () => {
     expect(candidates.find((b) => b.bookingId === 'legacy')?.bookingDate).toBeNull();
   });
 
+  it('discovers a far-east civil start even when its legacy host encoding exceeds the search envelope', async () => {
+    const db = mockDb();
+    const farEast = {
+      ...booking('kiritimati', '2027-01-13', '00:30', '01:30'),
+      bookingDate: new Date('2027-01-13T03:00:00.000Z'),
+      bookingTimeZone: 'Pacific/Kiritimati',
+    };
+    const legacy = {
+      ...booking('legacy-window', '2027-01-12', '08:00', '09:00'),
+      bookingCivilDate: null,
+    };
+    const outsideByCivil = {
+      ...booking('outside-by-civil', '2027-01-14', '00:30', '01:30'),
+      bookingDate: new Date('2027-01-12T03:00:00.000Z'),
+    };
+    const foreign = { ...farEast, id: 'foreign', contractId: 'tenant-b' };
+    type DateRange = { gte: Date; lte: Date };
+    type Selector = { bookingCivilDate?: DateRange | null; bookingDate?: DateRange };
+    type Where = Selector & { OR?: Selector[]; contractId: string; alunoId: string; status: string };
+    const within = (date: Date | null, range?: DateRange) =>
+      !range || (date !== null && date >= range.gte && date <= range.lte);
+    db.agendaBooking.findMany.mockImplementation(async ({ where }: { where: Where }) =>
+      [legacy, farEast, foreign, outsideByCivil].filter((row) =>
+        row.contractId === where.contractId && row.alunoId === where.alunoId && row.status === where.status &&
+        (where.OR ?? [where]).some((part) => within(row.bookingDate, part.bookingDate) &&
+          (part.bookingCivilDate === null
+            ? row.bookingCivilDate === null : within(row.bookingCivilDate, part.bookingCivilDate)))
+      ));
+    const result = await create(db).getCandidates(scope,
+      '2027-01-12T10:00:00.000Z', '2027-01-12T11:00:00.000Z', new Date('2027-01-12T09:00:00.000Z'));
+    expect(result.map(({ bookingId, bookingDate }) => [bookingId, bookingDate])).toEqual([
+      ['legacy-window', null], ['kiritimati', '2027-01-13'],
+    ]);
+  });
+
   it('rejects past-start and far-future windows before loading tenant or booking data', async () => {
     const db = mockDb();
     const service = create(db);
@@ -126,13 +161,49 @@ describe('#403 future preview strict source binding', () => {
     expect(preview.mappedSessions.map((item) => item.proof)).toEqual(['verified', 'verified']);
     expect(preview.gaps).toEqual([{
       previousBookingId: 'booking-1', nextBookingId: 'booking-2',
-      hoursFromEndToStart: 25, overlapsInTime: false,
+      hoursFromEndToStart: 25, overlapsInTime: false, timeZoneSource: 'preview_assumption',
     }]);
     expect(preview.unlinkedCapacities).toEqual(['flexibility', 'balance']);
     expect(db.agendaBooking.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: { in: ['booking-1', 'booking-2'] }, contractId: 'tenant-a', alunoId: 'student-a' },
     }));
     expect((db as unknown as { agendaBooking: { update?: unknown } }).agendaBooking.update).toBeUndefined();
+  });
+
+  it('prefers the saved IANA zone to the request hypothesis for each individual booking', async () => {
+    const db = mockDb();
+    db.agendaBooking.findMany.mockResolvedValueOnce([
+      { ...booking('booking-1', '2026-11-10', '08:00', '09:00'), bookingTimeZone: 'America/Manaus' },
+      { ...booking('booking-2', '2026-11-10', '08:00', '09:00'), bookingTimeZone: 'Asia/Tokyo' },
+    ]);
+    const result = await create(db).preview(scope, command, now);
+    expect(result.mappedSessions).toMatchObject([
+      { startAtUtc: '2026-11-10T12:00:00.000Z', effectiveTimeZone: 'America/Manaus', timeZoneSource: 'booking' },
+      { startAtUtc: '2026-11-09T23:00:00.000Z', effectiveTimeZone: 'Asia/Tokyo', timeZoneSource: 'booking' },
+    ]);
+    expect(result.gaps).toMatchObject([{
+      previousBookingId: 'booking-2', nextBookingId: 'booking-1',
+      hoursFromEndToStart: 12, timeZoneSource: 'booking',
+    }]);
+    expect(result.mayConcludeNoConflict).toBe(false);
+    expect(result.changesWorkoutAutomatically).toBe(false);
+  });
+
+  it('keeps invalid saved zones and ambiguous saved wall times unresolved rather than substituting the hypothesis', async () => {
+    const db = mockDb();
+    db.agendaBooking.findMany.mockResolvedValueOnce([
+      { ...booking('booking-1', '2026-11-10', '08:00', '09:00'), bookingTimeZone: 'not-a-zone' },
+      { ...booking('booking-2', '2026-11-01', '01:30', '02:30'), bookingTimeZone: 'America/New_York' },
+    ]);
+    const result = await create(db).preview(scope, {
+      ...command, windowStart: '2026-10-29T00:00:00.000Z',
+    }, new Date('2026-10-28T12:00:00.000Z'));
+    expect(result.mappedSessions).toMatchObject([
+      { startAtUtc: null, proof: 'invalid_booking_time_zone', timeZoneSource: 'unavailable' },
+      { startAtUtc: null, proof: 'ambiguous_local_time', effectiveTimeZone: 'America/New_York', timeZoneSource: 'booking' },
+    ]);
+    expect(result.temporalEvidenceStatus).toBe('insufficient_data');
+    expect(result.gaps).toEqual([]);
   });
 
   it('rejects another tenant before looking up bookings or prescriptions', async () => {
