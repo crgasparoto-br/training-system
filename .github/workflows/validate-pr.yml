@@ -236,6 +236,72 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  standard_audit_transport:
+    name: Capture exact Git objects for independent audit
+    needs: [standard_validation, critical_validation]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (needs.standard_validation.result == 'success' || needs.critical_validation.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Capture exact base and material Git objects
+        id: capture
+        shell: bash
+        env:
+          STANDARD_RESULT: ${{ needs.standard_validation.result }}
+          CRITICAL_RESULT: ${{ needs.critical_validation.result }}
+          AUDIT_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          AUDIT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          AUDIT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GIT_NO_REPLACE_OBJECTS: '1'
+        run: |
+          set -euo pipefail
+          [[ "$AUDIT_BASE_REF" == develop || "$AUDIT_BASE_REF" == main ]]
+          [[ "$AUDIT_BASE_SHA" =~ ^[a-f0-9]{40}$ && "$AUDIT_HEAD_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$GITHUB_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
+          test "$(git rev-parse HEAD)" = "$AUDIT_HEAD_SHA"
+          test "$(git cat-file -t "$AUDIT_BASE_SHA")" = commit
+          comparison_base="$(git merge-base "$AUDIT_BASE_SHA" "$AUDIT_HEAD_SHA")"
+          case "$STANDARD_RESULT:$CRITICAL_RESULT" in
+            success:skipped) artifact_prefix=audit-git-bundle ;;
+            skipped:success)
+              # Only test this transport when the CRITICAL candidate touches this workflow.
+              set +e
+              git diff --quiet "$comparison_base" "$AUDIT_HEAD_SHA" -- .github/workflows/validate-pr.yml
+              changed=$?
+              set -e
+              if [[ "$changed" == 0 ]]; then exit 0; fi
+              [[ "$changed" == 1 ]]
+              artifact_prefix=audit-git-transport-smoke
+              ;;
+            *) echo "Ambiguous transport gate"; exit 1 ;;
+          esac
+          mkdir "$RUNNER_TEMP/standard-audit-git"
+          git update-ref refs/ci-verification/base "$AUDIT_BASE_SHA"
+          git update-ref refs/ci-verification/head "$AUDIT_HEAD_SHA"
+          git bundle create "$RUNNER_TEMP/standard-audit-git/repository.bundle" refs/ci-verification/base refs/ci-verification/head
+          git bundle verify "$RUNNER_TEMP/standard-audit-git/repository.bundle"
+          printf '{"schemaVersion":1,"repository":"%s","baseRef":"%s","baseSha":"%s","headSha":"%s","runId":"%s"}\n' \
+            "$GITHUB_REPOSITORY" "$AUDIT_BASE_REF" "$AUDIT_BASE_SHA" "$AUDIT_HEAD_SHA" "$GITHUB_RUN_ID" \
+            > "$RUNNER_TEMP/standard-audit-git/manifest.json"
+          printf 'artifact_prefix=%s\n' "$artifact_prefix" >> "$GITHUB_OUTPUT"
+      - name: Upload exact Git transport bundle
+        if: steps.capture.outputs.artifact_prefix != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.capture.outputs.artifact_prefix }}-${{ github.event.pull_request.head.sha }}
+          path: |
+            ${{ runner.temp }}/standard-audit-git/manifest.json
+            ${{ runner.temp }}/standard-audit-git/repository.bundle
+          if-no-files-found: error
+          retention-days: 14
+
   critical_validation:
     name: CRITICAL validation
     needs: [classify, merge_preview]
