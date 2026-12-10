@@ -23,6 +23,7 @@
     "access:check": "node scripts/check-access-catalog.mjs",
     "prisma:source-check": "node scripts/check-prisma-source-of-truth.mjs",
     "docs:check": "node --test scripts/check-doc-references.test.mjs && node scripts/check-docs.mjs",
+    "audit:prospective-history:test": "node scripts/test-403-prospective-history.mjs",
     "audit:source-proofs": "node --test scripts/check-audit-source-proofs.test.mjs && node scripts/check-audit-source-proofs.mjs",
     "harness:reset-db": "bash scripts/harness/reset-local-db.sh",
     "harness:seed-demo": "node scripts/harness/seed-demo-users.mjs",
