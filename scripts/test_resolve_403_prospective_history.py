@@ -85,6 +85,10 @@ class ResolverTests(unittest.TestCase):
         cls.git("init", "-q", "-b", "trusted")
         cls.git("config", "user.name", "Functional test")
         cls.git("config", "user.email", "tests@example.invalid")
+        # The material updates an existing blob, so both sides of the digest
+        # can be tested independently.
+        (cls.repo / "candidate.txt").write_text("baseline material\n")
+        cls.git("add", "candidate.txt")
         cls.original_base = cls.commit_policy(RAW, "Immutable current contract")
         cls.git("switch", "-qc", "candidate")
         (cls.repo / "candidate.txt").write_text("material\n")
@@ -171,6 +175,58 @@ class ResolverTests(unittest.TestCase):
         source = Sources(target)
         self.assertEqual(self.run_case(source).reason, "material-delta-does-not-match-rule")
         self.assertEqual(source.proof_calls, 0)
+
+    def raw_delta(self, target: Target) -> list[str]:
+        header, path = self.git(
+            "diff-tree", "--no-commit-id", "--no-abbrev", "-r", "--raw",
+            target.base_sha, target.preview_sha,
+        ).split("\t")
+        self.assertEqual(path, "candidate.txt")
+        return header.removeprefix(":").split()
+
+    def test_only_the_before_blob_drifts_and_blocks(self):
+        self.git("switch", "-q", "--detach", self.base)
+        (self.repo / "candidate.txt").write_text("different baseline material\n")
+        self.git("add", "candidate.txt")
+        self.git("commit", "-qm", "Different prior blob")
+        changed_base = self.git("rev-parse", "HEAD")
+        (self.repo / "candidate.txt").write_text("material\n")
+        self.git("add", "candidate.txt")
+        self.git("commit", "-qm", "Same final blob")
+        target = self.target_for(changed_base, self.git("rev-parse", "HEAD"))
+        expected, actual = self.raw_delta(self.target), self.raw_delta(target)
+        self.assertNotEqual(expected[2], actual[2])
+        self.assertEqual(expected[:2] + expected[3:], actual[:2] + actual[3:])
+        source = Sources(target)
+        self.assertEqual(self.run_case(source).reason, "material-delta-does-not-match-rule")
+        self.assertEqual(source.proof_calls, 0)
+
+    def test_only_the_after_mode_drifts_and_blocks(self):
+        self.git("switch", "-q", "--detach", self.head)
+        self.git("update-index", "--chmod=+x", "candidate.txt")
+        self.git("commit", "-qm", "Mode change without new bytes")
+        # Replace the synthetic worktree mode to match the staged index.
+        self.git("reset", "--hard", "HEAD")
+        target = self.target_for(self.base, self.git("rev-parse", "HEAD"))
+        expected, actual = self.raw_delta(self.target), self.raw_delta(target)
+        self.assertEqual((expected[1], actual[1]), ("100644", "100755"))
+        self.assertEqual(expected[:1] + expected[2:], actual[:1] + actual[2:])
+        source = Sources(target)
+        self.assertEqual(self.run_case(source).reason, "material-delta-does-not-match-rule")
+        self.assertEqual(source.proof_calls, 0)
+
+    def test_only_the_preview_identity_drifts_and_requires_new_exact_proof(self):
+        alternate = self.git(
+            "commit-tree", self.git("rev-parse", f"{self.target.preview_sha}^{{tree}}"),
+            "-p", self.base, "-p", self.head, "-m", "Different preview identity",
+        )
+        target = replace(self.target, preview_sha=alternate)
+        self.assertNotEqual(target.preview_sha, self.target.preview_sha)
+        self.assertEqual(material_delta_sha256(self.git_dir, target), EXPECTED_MATERIAL)
+        stale_proof = Sources(target, proof_supplier=lambda _: proof(self.target))
+        self.assertEqual(self.run_case(stale_proof).reason, "proof-missing-or-mismatched")
+        self.assertEqual(self.run_case(Sources(target)).result,
+                         Result.ELIGIBLE_FOR_INDEPENDENT_REVIEW_ONLY)
 
     def test_base_advance_preserves_scoped_delta_but_requires_fresh_exact_proof(self):
         self.git("switch", "-q", "--detach", self.base)

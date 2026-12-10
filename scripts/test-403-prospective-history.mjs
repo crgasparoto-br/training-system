@@ -2,6 +2,11 @@
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+if (process.argv.includes('--ci-only') && process.env.GITHUB_ACTIONS !== 'true') {
+  console.info('Prospective-history suite is part of GitHub CI; run pnpm audit:prospective-history:test locally.');
+  process.exit(0);
+}
+
 const root = fileURLToPath(new URL('../', import.meta.url));
 const launcher = process.platform === 'win32' ? 'py' : 'python3';
 const prefix = process.platform === 'win32' ? ['-3'] : [];
