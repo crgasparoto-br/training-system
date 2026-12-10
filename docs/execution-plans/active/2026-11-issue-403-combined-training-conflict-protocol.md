@@ -145,3 +145,33 @@ configuração canônica de sugestão nesta etapa.
 - Etapas separadas: eventual configuração de sugestão, comparação de conflitos
   em UTC, consumo como fonte pela prévia e aprovação independente. Esta fase
   não muda a política atual de disponibilidade, prévia, liberação ou #534.
+
+## Consumo do fuso por reserva na prévia (08/12/2026)
+
+Base: [PR #597](https://github.com/crgasparoto-br/training-system/pull/597)
+integrada em `develop` no commit `af78ea335151f97a12279443edf860c03b14cd93`.
+A descoberta usa o dia civil quando existe e limita o timestamp legado à
+busca de linhas sem data civil. O POST continua validando contrato, aluno,
+vínculo e versões antes de resolver cada horário.
+
+- [x] Cobrir a travessia da data UTC, paginação e isolamento com HTTP e PostgreSQL.
+- [x] Usar o fuso salvo da reserva e distinguir simulação e origem indisponível.
+- [ ] Concluir a validação do candidato publicado e a auditoria independente.
+
+Não inferir fuso/UTC para registros antigos sem fonte, não retroalimentar
+disponibilidade, treino ou release, e não alterar regras clínicas nem a #534.
+
+### Prévia sem simulação obrigatória
+
+- Quando todos os vínculos selecionados têm fuso salvo, o painel pede apenas
+  os fusos das reservas, sem enviar o fuso do navegador como hipótese.
+- Uma seleção mista mantém a confirmação para simular horários sem fuso
+  salvo. Um pedido sem simulação deixa essas reservas sem horário comprovado.
+- O vínculo continua preso à versão da reserva durante a paginação. O servidor
+  rejeita revisões desatualizadas antes do cálculo. Cobertura permanece parcial.
+- [x] Casos novos diferenciam o comportamento anterior da correção na interface
+  e na rota HTTP com PostgreSQL descartável; regressões HTTP preservadas.
+- [ ] Obter CI e auditoria independente no candidato final. A evidência
+  histórica da #539 permanece separada e esta mudança não a substitui.
+
+Sem mudança de permissões, homologação, regras clínicas ou liberação de treino.

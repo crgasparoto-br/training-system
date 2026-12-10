@@ -471,7 +471,7 @@ describeDatabase('consolidated prescription workflow HTTP integration with Postg
       state: 'no_active_rules', coverage: 'partial', mayConcludeNoConflict: false,
       changesWorkoutAutomatically: false, timeZone: 'UTC',
       assemblyVersionId: created.body.data.latestVersion.id,
-      temporalEvidenceStatus: 'verified_bindings_only',
+      temporalEvidenceStatus: 'insufficient_data',
     });
     expect(preview.body.data.mappedSessions).toHaveLength(2);
     expect(preview.body.data.mappedSessions.every((item: { proof: string }) => item.proof === 'verified')).toBe(true);
@@ -729,7 +729,7 @@ describeDatabase('consolidated prescription workflow HTTP integration with Postg
     expect(preview.body.data.mappedSessions).toHaveLength(3);
     expect(preview.body.data.mappedSessions.every((item: { proof: string }) => item.proof === 'verified')).toBe(true);
     expect(preview.body.data).toMatchObject({
-      temporalEvidenceStatus: 'verified_bindings_only',
+      temporalEvidenceStatus: 'insufficient_data',
       state: 'no_active_rules', coverage: 'partial', mayConcludeNoConflict: false,
     });
 
@@ -759,6 +759,145 @@ describeDatabase('consolidated prescription workflow HTTP integration with Postg
     });
     expect(legacyPreview.body.data).toMatchObject({
       temporalEvidenceStatus: 'insufficient_data', coverage: 'partial', mayConcludeNoConflict: false,
+    });
+  });
+
+  it('uses saved zones only over HTTP and still invalidates a stale booking revision', async () => {
+    const root = '/consolidated-prescriptions/alunos/' + alunoA;
+    const auth = 'Bearer ' + master.token;
+    const set = await createCapacitySet({
+      contractId: contractA, alunoId: alunoA, professorId: master.professor.id, goalId: goalA,
+    });
+    expect((await request(app).post(root).set('Authorization', auth)
+      .send(compositionPayload(set))).status).toBe(201);
+    const now = Date.now();
+    const date = new Date(now + 7 * 86_400_000).toISOString().slice(0, 10);
+    const common = {
+      contractId: contractA, alunoId: alunoA, professorId: master.professor.id,
+      bookingDate: new Date(date + 'T03:00:00.000Z'), bookingCivilDate: new Date(date + 'T00:00:00.000Z'),
+      endTime: '10:00', type: 'free' as const, status: 'scheduled' as const,
+    };
+    const [stored, missing] = await Promise.all([
+      prisma.agendaBooking.create({ data: { ...common, startTime: '08:00', bookingTimeZone: 'America/Manaus' } }),
+      prisma.agendaBooking.create({ data: { ...common, startTime: '09:00' } }),
+    ]);
+    const payload = {
+      expectedCurrentVersion: 1, windowStart: new Date(now).toISOString(),
+      windowEnd: new Date(now + 15 * 86_400_000).toISOString(), timeZone: null,
+      bindings: [stored, missing].map((row) => ({
+        bookingId: row.id, expectedBookingUpdatedAt: row.updatedAt.toISOString(),
+        capacityPrescriptionVersionId: set.cyclic.versionId,
+      })),
+    };
+    const submit = () => request(app).post(root + '/combined-future-temporal-preview').set('Authorization', auth).send(payload);
+    const verified = await submit();
+    expect(verified.status).toBe(200);
+    expect(verified.body.data).toMatchObject({
+      timeZone: null, timeZoneBasis: 'saved_bookings_only', coverage: 'partial',
+      mayConcludeNoConflict: false, changesWorkoutAutomatically: false, gaps: [],
+      mappedSessions: [
+        { bookingId: stored.id, startAtUtc: date + 'T12:00:00.000Z', timeZoneSource: 'booking' },
+        { bookingId: missing.id, proof: 'missing_booking_time_zone', startAtUtc: null, timeZoneSource: 'unavailable' },
+      ],
+    });
+    await prisma.agendaBooking.update({
+      where: { id: stored.id },
+      data: { bookingTimeZone: null, updatedAt: new Date(stored.updatedAt.getTime() + 1_000) },
+    });
+    expect((await submit()).status).toBe(409);
+  });
+
+  it('discovers the civil UTC edge plus legacy rows across pages without including another tenant', async () => {
+    const edge = new Date();
+    edge.setUTCHours(10, 0, 0, 0);
+    edge.setUTCDate(edge.getUTCDate() + 7);
+    const windowStart = edge.toISOString();
+    const windowEnd = new Date(edge.getTime() + 3_600_000).toISOString();
+    const utcDay = windowStart.slice(0, 10);
+    const nextCivilDay = new Date(edge.getTime() + 86_400_000).toISOString().slice(0, 10);
+    const otherStudent = await prisma.aluno.create({ data: {
+      contractId: contractB, professorId: tenantB.professor.id,
+      status: StudentLifecycleStatus.ACTIVE_STUDENT,
+    } });
+    const shared = {
+      startTime: '00:30', endTime: '01:30', type: 'free' as const, status: 'scheduled' as const,
+    };
+    const edgeData = {
+      ...shared,
+      bookingDate: new Date(nextCivilDay + 'T03:00:00.000Z'),
+      bookingCivilDate: new Date(nextCivilDay + 'T00:00:00.000Z'),
+      bookingTimeZone: 'Pacific/Kiritimati',
+    };
+    const zoned = await prisma.agendaBooking.create({ data: {
+      ...edgeData, contractId: contractA, alunoId: alunoA, professorId: master.professor.id,
+    } });
+    const foreign = await prisma.agendaBooking.create({ data: {
+      ...edgeData, contractId: contractB, alunoId: otherStudent.id, professorId: tenantB.professor.id,
+    } });
+    const legacy = Array.from({ length: 80 }, (_, index) => ({
+      ...shared, id: 'consolidated-http-civil-edge-' + String(index).padStart(2, '0'),
+      contractId: contractA, alunoId: alunoA, professorId: master.professor.id,
+      bookingDate: new Date(utcDay + 'T03:00:00.000Z'),
+    }));
+    await prisma.agendaBooking.createMany({ data: legacy });
+    const candidatesFor = (page: number) => request(app)
+      .get('/consolidated-prescriptions/alunos/' + alunoA + '/combined-future-bookings')
+      .query({ start: windowStart, end: windowEnd, page })
+      .set('Authorization', 'Bearer ' + master.token);
+    const first = await candidatesFor(1);
+    const second = await candidatesFor(2);
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(first.body.data.map((item: { bookingId: string }) => item.bookingId))
+      .toEqual(legacy.map((row) => row.id));
+    expect(first.body.data.every((item: { bookingDate: string | null }) => item.bookingDate === null)).toBe(true);
+    expect(second.body.data).toEqual([
+      expect.objectContaining({ bookingId: zoned.id, bookingDate: nextCivilDay }),
+    ]);
+    expect(second.body.data).not.toContainEqual(expect.objectContaining({ bookingId: foreign.id }));
+    const denied = await request(app)
+      .get('/consolidated-prescriptions/alunos/' + otherStudent.id + '/combined-future-bookings')
+      .query({ start: windowStart, end: windowEnd })
+      .set('Authorization', 'Bearer ' + master.token);
+    expect(denied.status).toBe(404);
+    const ownedByB = await request(app)
+      .get('/consolidated-prescriptions/alunos/' + otherStudent.id + '/combined-future-bookings')
+      .query({ start: windowStart, end: windowEnd })
+      .set('Authorization', 'Bearer ' + tenantB.token);
+    expect(ownedByB.status).toBe(200);
+    expect(ownedByB.body.data).toEqual([expect.objectContaining({ bookingId: foreign.id })]);
+
+    const set = await createCapacitySet({
+      contractId: contractA, alunoId: alunoA, professorId: master.professor.id, goalId: goalA,
+    });
+    const root = '/consolidated-prescriptions/alunos/' + alunoA;
+    const created = await request(app).post(root)
+      .set('Authorization', 'Bearer ' + master.token)
+      .send(compositionPayload(set));
+    expect(created.status).toBe(201);
+
+    // UTC as the request hypothesis would put the zoned booking outside this window.
+    const preview = await request(app).post(root + '/combined-future-temporal-preview')
+      .set('Authorization', 'Bearer ' + master.token)
+      .send({
+        expectedCurrentVersion: 1, windowStart, windowEnd, timeZone: 'UTC',
+        bindings: [
+          { bookingId: zoned.id, expectedBookingUpdatedAt: zoned.updatedAt.toISOString(),
+            capacityPrescriptionVersionId: set.cyclic.versionId },
+          { bookingId: legacy[0].id, expectedBookingUpdatedAt: first.body.data[0].sourceUpdatedAt,
+            capacityPrescriptionVersionId: set.resisted.versionId },
+        ],
+      });
+    expect(preview.status).toBe(200);
+    expect(preview.body.data.mappedSessions).toMatchObject([
+      { bookingId: zoned.id, startAtUtc: utcDay + 'T10:30:00.000Z',
+        endAtUtc: utcDay + 'T11:30:00.000Z', proof: 'verified',
+        effectiveTimeZone: expect.stringMatching(/^Pacific\/Kiritimati$/), timeZoneSource: 'booking' },
+      { bookingId: legacy[0].id, startAtUtc: null, endAtUtc: null,
+        proof: 'invalid_source_date', effectiveTimeZone: null, timeZoneSource: 'unavailable' },
+    ]);
+    expect(preview.body.data).toMatchObject({
+      gaps: [], coverage: 'partial', mayConcludeNoConflict: false, changesWorkoutAutomatically: false,
     });
   });
 
