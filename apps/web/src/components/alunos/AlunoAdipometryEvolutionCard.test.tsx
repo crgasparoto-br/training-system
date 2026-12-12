@@ -360,8 +360,10 @@ describe('AlunoAdipometryEvolutionCard', () => {
     fireEvent.click(screen.getByLabelText(/ADPT-001/i));
     window.dispatchEvent(new Event('focus'));
 
-    await waitFor(() => expect(screen.queryByLabelText(/ADPT-001/i)).not.toBeInTheDocument());
-    expect(screen.getByRole('status')).toHaveTextContent(/deixou de estar disponível/i);
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent(/deixou de estar disponível/i);
+      expect(screen.queryByLabelText(/ADPT-001/i)).not.toBeInTheDocument();
+    });
     expect(compareMock).not.toHaveBeenCalled();
   });
 
