@@ -1,5 +1,7 @@
 /** #403: canonical civil appointment times are not UTC instants until an IANA zone resolves uniquely. */
 export type TemporalProofIssue =
+  | 'invalid_booking_time_zone'
+  | 'missing_booking_time_zone'
   | 'invalid_source_date'
   | 'invalid_local_range'
   | 'nonexistent_local_time'
@@ -76,7 +78,7 @@ function utcPossibilities(civilDate: string, time: string, formatter: Intl.DateT
   return found;
 }
 
-/** Booking supplies the civil date & clock; zone is an explicit preview assumption, never inferred from address. */
+/** Resolve the explicit zone supplied by the caller; never infer it from address or server timezone. */
 export function resolveAgendaBookingUtc(
   bookingCivilDate: Date | null, startTime: string, endTime: string, timeZone: string
 ): TemporalResolution {

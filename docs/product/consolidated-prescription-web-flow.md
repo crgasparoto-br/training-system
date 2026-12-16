@@ -235,7 +235,9 @@ sessões futuras**, separada da leitura clínica histórica. Apenas perfis com
 `plans.consolidatedPrescriptions.view`, escopo do aluno/contrato
 e acesso à tela `agenda` conseguem consultar a lista mínima
 de agendamentos futuros. O professor escolhe as capacidades associadas a
-cada agendamento e confirma o fuso IANA. A API valida os vínculos contra
+cada agendamento e confirma um fuso IANA somente se a seleção incluir
+reservas sem fuso salvo. Se todas apresentarem fuso salvo na consulta, a
+solicitação usa `timeZone: null` (sem simulação). A API valida os vínculos contra
 os blocos canônicos da versão persistida, a revisão de cada agendamento e
 as fontes das prescrições. Os agendamentos da mesma data **não** são
 atribuídos automaticamente a exercícios/capacidades. Nenhum sinal de saúde
@@ -253,8 +255,20 @@ preservam as seleções e permitem nova tentativa; negação comprovada 403/404 
 conflito de versões 409 descartam os vínculos e exigem consulta renovada.
 Agendamentos legados sem `bookingCivilDate` autoritativo exibem "Data civil não
 comprovada" e nunca inferem dia do fuso do navegador ou do servidor. A seleção
-não é persistida nem reaproveitada na liberação. O fuso vem da declaração
-do professor para esta prévia, não da configuração do contrato.
+não é persistida nem reaproveitada na liberação. Quando existe um fuso IANA
+explicitamente salvo na reserva, a API calcula o horário com esse fuso e
+identifica a fonte como `booking`. O fuso fornecido para a prévia só serve
+para simular reservas com data civil válida e sem fuso salvo
+(`preview_assumption`); suas simulações não são observações para regras
+clínicas nem contam como capacidade com horário comprovado na cobertura.
+Com `timeZone: null`, uma reserva sem fuso permanece sem instantes
+comprovados, sem recorrer à configuração do navegador ou do servidor.
+Um fuso salvo inválido não cai na hipótese da prévia. Um intervalo
+que dependa de qualquer hipótese aparece como simulado. Nenhuma zona é
+inferida da configuração do contrato ou usada para reescrever a reserva.
+O POST rejeita a seleção inteira se um início convertido cair fora da janela
+UTC solicitada; para avaliar os demais agendamentos, retire esse vínculo
+ou ajuste a janela e confirme novamente.
 
 **Consulta de agenda densa (A-539-003/004):** a lista permite avançar e
 retroceder em páginas de até 80 agendamentos, sem carregar ou vincular todos

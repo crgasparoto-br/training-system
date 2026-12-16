@@ -10,6 +10,8 @@ import { Button } from '../components/ui/Button';
 import { consolidatedPrescriptionService } from '../services/consolidated-prescription.service';
 
 const reasonLabels = {
+  invalid_booking_time_zone: 'fuso salvo inválido',
+  missing_booking_time_zone: 'fuso não registrado; simulação não autorizada',
   invalid_source_date: 'A data armazenada na agenda não é uma data civil UTC canônica.',
   invalid_local_range: 'O horário registrado na agenda é inválido.',
   nonexistent_local_time: 'O horário não existe nesse fuso devido à mudança de relógio.',
@@ -69,7 +71,7 @@ export function CombinedFutureTemporalPanel({
     rows: FutureTemporalBookingCandidate[];
   } | null>(null);
   const [preview, setPreview] = useState<{ identity: string; signature: string; report: FutureTemporalPreview } | null>(null);
-  const [bindings, setBindings] = useState<FutureTemporalPreviewCommand['bindings']>([]);
+  const [bindings, setBindings] = useState<Array<FutureTemporalPreviewCommand['bindings'][number] & { savedZoneObserved: boolean }>>([]);
   const [windowMode, setWindowMode] = useState<WindowMode>('rolling');
   const [customStartUtc, setCustomStartUtc] = useState(() => utcMinute(new Date()));
   const [customEndUtc, setCustomEndUtc] = useState(() => utcMinute(new Date(Date.now() + DAY_MS)));
@@ -78,6 +80,7 @@ export function CombinedFutureTemporalPanel({
   const [loading, setLoading] = useState<'list' | 'preview' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const current = candidates?.identity === identity && canReadAgenda && !dirty ? candidates : null;
+  const needsFallback = bindings.some((binding) => !binding.savedZoneObserved);
   const selectedBookingCount = new Set(bindings.map((binding) => binding.bookingId)).size;
   const signature = JSON.stringify([identity, windowMode, customStartUtc, customEndUtc,
     timeZone, timeZoneConfirmed, [...bindings].sort((a, b) =>
@@ -164,13 +167,14 @@ export function CombinedFutureTemporalPanel({
     setBindings((prior) => checked ? [
       ...prior.filter((item) => item.bookingId !== booking.bookingId ||
         item.capacityPrescriptionVersionId !== capacityPrescriptionVersionId),
-      { bookingId: booking.bookingId, capacityPrescriptionVersionId, expectedBookingUpdatedAt: booking.sourceUpdatedAt },
+      { bookingId: booking.bookingId, capacityPrescriptionVersionId, expectedBookingUpdatedAt: booking.sourceUpdatedAt,
+        savedZoneObserved: typeof booking.bookingTimeZone === 'string' },
     ] : prior.filter((item) => item.bookingId !== booking.bookingId ||
       item.capacityPrescriptionVersionId !== capacityPrescriptionVersionId));
     setError(null); setPreview(null);
   };
   const evaluate = async () => {
-    if (!current || !actualSummary || !canReadAgenda || !timeZoneConfirmed || dirty || loading) return;
+    if (!current || !actualSummary || !canReadAgenda || (needsFallback && !timeZoneConfirmed) || bindings.length === 0 || dirty || loading) return;
     const range = selectedWindow(windowMode, customStartUtc, customEndUtc);
     if (!range) {
       setPreview(null);
@@ -185,7 +189,9 @@ export function CombinedFutureTemporalPanel({
       const report = await consolidatedPrescriptionService.previewFutureTemporal(alunoId, {
         expectedCurrentVersion: actualSummary.assemblyVersion,
         windowStart: range.start, windowEnd: range.end,
-        timeZone, bindings,
+        timeZone: needsFallback ? timeZone : null,
+        bindings: bindings.map(({ bookingId, capacityPrescriptionVersionId, expectedBookingUpdatedAt }) =>
+          ({ bookingId, capacityPrescriptionVersionId, expectedBookingUpdatedAt })),
       });
       if (id === sequence.current && latestIdentity.current === identity) {
         setPreview({ identity, signature, report });
@@ -214,8 +220,8 @@ export function CombinedFutureTemporalPanel({
         <div className="min-w-0 flex-1 space-y-3">
           <h3 className="text-sm font-semibold text-foreground">Avaliação temporal das sessões futuras</h3>
           <p className="text-xs text-muted-foreground">
-            A agenda não identifica a capacidade por si só. Associe cada agendamento à prescrição correta e
-            confirme o fuso da agenda para verificar horários. A associação é válida apenas nesta prévia;
+            A agenda não identifica a capacidade por si só. Associe cada agendamento à prescrição correta.
+            Confirme um fuso de simulação apenas se a seleção incluir reservas sem fuso salvo. A associação é válida apenas nesta prévia;
             não cria treino, modifica agenda, aprova nem libera a montagem.
           </p>
           {!actualSummary ? (
@@ -332,7 +338,7 @@ export function CombinedFutureTemporalPanel({
                     </div>
                   )}
                   <label className="block text-sm font-medium" htmlFor="future-temporal-time-zone">
-                    Fuso IANA da agenda (confirmação profissional)
+                    Fuso IANA para simulação
                   </label>
                   <input id="future-temporal-time-zone" type="text"
                     className="ts-input w-full max-w-xs"
@@ -343,10 +349,10 @@ export function CombinedFutureTemporalPanel({
                     <input type="checkbox" checked={timeZoneConfirmed} onChange={(e) => {
                       setTimeZoneConfirmed(e.target.checked); setPreview(null);
                     }} />
-                    Confirmei que o fuso IANA informado corresponde à agenda destes agendamentos.
+                    Confirmar fuso para simular as reservas sem fuso salvo.
                   </label>
                   <Button type="button" size="sm" variant="outline"
-                    disabled={dirty || loading !== null || !timeZoneConfirmed || bindings.length === 0}
+                    disabled={dirty || loading !== null || (needsFallback && !timeZoneConfirmed) || bindings.length === 0}
                     isLoading={loading === 'preview'} loadingText="Conferindo..."
                     onClick={() => { void evaluate(); }}>
                     <CalendarClock size={15} aria-hidden="true" /> Conferir intervalos futuros
@@ -362,20 +368,23 @@ export function CombinedFutureTemporalPanel({
                         </p>
                       </div>
                       <p className="text-xs">
-                        Versão da montagem v{result.assemblyVersion} • Fuso assumido: {result.timeZone}
-                        {' • '}Cobertura parcial, independentemente dos vínculos apresentados.
+                        Versão da montagem v{result.assemblyVersion} • {result.timeZoneBasis === 'saved_bookings_only'
+                          ? 'Somente fusos salvos, sem simulação. Cobertura parcial.'
+                          : `Fuso assumido: ${result.timeZone} • A hipótese só vale para reservas sem fuso registrado. Cobertura parcial.`}
                       </p>
                       {result.mappedSessions.map((item) => (
                         <p key={item.bookingId + ':' + item.capacityPrescriptionVersionId} className="break-all text-xs">
                           {item.capacity} v{item.capacityVersion} • Agendamento {item.bookingId} • Fonte {item.bookingVersion}
                           {' • '}{item.proof === 'verified'
-                            ? item.startAtUtc + ' — ' + item.endAtUtc
+                            ? (item.timeZoneSource === 'booking'
+                              ? 'Fuso da reserva: ' + item.effectiveTimeZone + ' • '
+                              : 'Simulação com fuso assumido • ') + item.startAtUtc + ' — ' + item.endAtUtc
                             : 'Horário não comprovado: ' + reasonLabels[item.proof]}
                         </p>
                       ))}
                       {result.gaps.map((gap) => (
                         <p key={gap.previousBookingId + ':' + gap.nextBookingId} className="text-xs">
-                          Intervalo observado entre agendamentos: {gap.hoursFromEndToStart} h
+                          {gap.timeZoneSource === 'booking' ? 'Intervalo pelos fusos das reservas' : 'Intervalo simulado'}: {gap.hoursFromEndToStart} h
                           {gap.overlapsInTime ? ' (sobreposição cronológica)' : ''}
                           {' • '}sem classificação clínica
                         </p>
@@ -386,9 +395,9 @@ export function CombinedFutureTemporalPanel({
                         </p>
                       )}
                       <p className="text-xs text-amber-900">
-                        O fuso não é cadastrado como autoridade do contrato e a seleção não é persistida.
-                        Horários comprovados se referem apenas aos agendamentos vinculados nesta consulta;
-                        outros treinos podem existir. Não conclua que não há riscos.
+                        A hipótese da prévia não altera o fuso salvo, o horário da reserva nem o treino.
+                        A consulta só abrange os agendamentos vinculados. Outros treinos podem existir.
+                        Não conclua que não há riscos.
                       </p>
                     </div>
                   )}
