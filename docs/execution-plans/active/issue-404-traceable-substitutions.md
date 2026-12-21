@@ -7,7 +7,7 @@ sem sobrescrever planejamento nem resultado de execução.
 ## Contexto
 - Issue: https://github.com/crgasparoto-br/training-system/issues/404
 - Épica: #402; dependências #389 (execução) e #394 (curadoria).
-- Base: `develop`; instruções: `crgasparoto-br/skill`, branch `develop`.
+- Base do produto: `develop`; novas consultas às instruções: [`crgasparoto-br/skill`, branch `main`](https://github.com/crgasparoto-br/skill/tree/main). Registrar o commit consultado, sem substituir versões de evidências anteriores.
 - Fonte Prisma: `apps/api/prisma/schema.prisma`.
 
 ## Fora de escopo
