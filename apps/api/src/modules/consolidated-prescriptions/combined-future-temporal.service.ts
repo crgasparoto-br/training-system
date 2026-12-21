@@ -4,6 +4,7 @@ import type {
   FutureTemporalBookingCandidate,
   FutureTemporalPreview,
   FutureTemporalPreviewCommand,
+  FutureTemporalZoneSource,
 } from '@corrida/types';
 import {
   ACTIVE_COMBINED_CONFLICT_RULES_V1,
@@ -14,7 +15,7 @@ import {
 } from '../workout/combined-training-conflicts.domain.js';
 import { ConsolidatedPrescriptionDomainError } from './consolidated-prescription.service.js';
 import {
-  assertFutureWindow, canonicalTimeZone, parseCanonicalUtc, resolveAgendaBookingUtc,
+  assertFutureWindow, canonicalTimeZone, FutureTemporalInputError, parseCanonicalUtc, resolveAgendaBookingUtc,
 } from './combined-future-temporal.domain.js';
 
 const prisma = new PrismaClient();
@@ -54,6 +55,30 @@ function mayStartInWindow(
   const latestUtc = localStart + MAX_IANA_OFFSET_MS;
   return latestUtc > Math.max(from.getTime(), now.getTime()) && earliestUtc < to.getTime();
 }
+function bookingTemporalEvidence(
+  booking: { bookingCivilDate: Date | null; bookingTimeZone?: string | null; startTime: string; endTime: string },
+  previewZone: string | null
+): { time: ReturnType<typeof resolveAgendaBookingUtc>; zone: string | null; source: FutureTemporalZoneSource } {
+  if (!canonicalCivilDay(booking.bookingCivilDate)) {
+    return { time: { status: 'unverified', reason: 'invalid_source_date' }, zone: null, source: 'unavailable' };
+  }
+  const stored = booking.bookingTimeZone;
+  const source = (stored === null || stored === undefined) ? 'preview_assumption' : 'booking';
+  let zone = previewZone;
+  if (stored !== null && stored !== undefined) {
+    try { zone = canonicalTimeZone(stored); }
+    catch (error) {
+      if (!(error instanceof FutureTemporalInputError)) throw error;
+      return { time: { status: 'unverified', reason: 'invalid_booking_time_zone' }, zone: null, source: 'unavailable' };
+    }
+  }
+  if (zone === null) {
+    return { time: { status: 'unverified', reason: 'missing_booking_time_zone' }, zone: null, source: 'unavailable' };
+  }
+  const time = resolveAgendaBookingUtc(booking.bookingCivilDate, booking.startTime, booking.endTime, zone);
+  return { time, zone, source };
+}
+
 function bindingKey(binding: FutureTemporalBinding) {
   return binding.bookingId + ':' + binding.capacityPrescriptionVersionId;
 }
@@ -88,9 +113,15 @@ export function createCombinedFutureTemporalService(client: PrismaClient = prism
         const bookings = await client.agendaBooking.findMany({
           where: {
             contractId: context.contractId, alunoId: context.alunoId,
-            status: 'scheduled', bookingDate: { gte: fromDay, lte: toDay },
+            status: 'scheduled',
+            // A proven civil day is independent of the host-local legacy timestamp.
+            // Use the latter only to find legacy rows, without creating temporal proof.
+            OR: [
+              { bookingCivilDate: { gte: fromDay, lte: toDay } },
+              { bookingCivilDate: null, bookingDate: { gte: fromDay, lte: toDay } },
+            ],
           },
-          select: { id: true, bookingDate: true, bookingCivilDate: true, startTime: true, endTime: true, updatedAt: true },
+          select: { id: true, bookingCivilDate: true, bookingTimeZone: true, startTime: true, endTime: true, updatedAt: true },
           orderBy: [{ bookingDate: 'asc' }, { startTime: 'asc' }, { id: 'asc' }],
           take: MAX_BOOKINGS + 1,
           ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
@@ -107,7 +138,7 @@ export function createCombinedFutureTemporalService(client: PrismaClient = prism
           candidates.push({
             bookingId: booking.id, bookingDate: canonicalCivilDay(booking.bookingCivilDate),
             startTime: booking.startTime, endTime: booking.endTime,
-            sourceUpdatedAt: booking.updatedAt.toISOString(),
+            sourceUpdatedAt: booking.updatedAt.toISOString(), bookingTimeZone: booking.bookingTimeZone ?? null,
           });
         }
         if (bookings.length < MAX_BOOKINGS + 1) break;
@@ -119,7 +150,7 @@ export function createCombinedFutureTemporalService(client: PrismaClient = prism
     async preview(context: Context, command: FutureTemporalPreviewCommand, now = new Date()):
       Promise<FutureTemporalPreview> {
       const { from, to } = assertFutureWindow(command.windowStart, command.windowEnd, now);
-      const zone = canonicalTimeZone(command.timeZone);
+      const zone = command.timeZone === null ? null : canonicalTimeZone(command.timeZone);
       if (!Number.isInteger(command.expectedCurrentVersion) || command.expectedCurrentVersion < 1 ||
           !Array.isArray(command.bindings) || command.bindings.length > MAX_BOOKINGS * 4) {
         invalid('Versão ou vínculos de agenda inválidos.');
@@ -175,13 +206,13 @@ export function createCombinedFutureTemporalService(client: PrismaClient = prism
       const bookings = bookingIds.length ? await client.agendaBooking.findMany({
         where: { id: { in: bookingIds }, contractId: context.contractId, alunoId: context.alunoId },
         select: {
-          id: true, bookingDate: true, bookingCivilDate: true, startTime: true, endTime: true,
+          id: true, bookingDate: true, bookingCivilDate: true, bookingTimeZone: true, startTime: true, endTime: true,
           status: true, updatedAt: true, contractId: true, alunoId: true,
         },
       }) : [];
       if (bookings.length !== bookingIds.length) stale();
       const byBooking = new Map(bookings.map((booking) => [booking.id, booking]));
-      const resolved = new Map<string, ReturnType<typeof resolveAgendaBookingUtc>>();
+      const resolved = new Map<string, ReturnType<typeof bookingTemporalEvidence>>();
       const mappedSessions: FutureTemporalPreview['mappedSessions'] = [];
       const observations: ConflictObservation[] = [];
       for (const binding of command.bindings) {
@@ -200,10 +231,9 @@ export function createCombinedFutureTemporalService(client: PrismaClient = prism
         if (sourceDay < earliestCivilDay) {
           invalid('Um agendamento passado não pode representar uma sessão futura.');
         }
-        const time = resolved.get(booking.id) ?? resolveAgendaBookingUtc(
-          booking.bookingCivilDate, booking.startTime, booking.endTime, zone
-        );
-        resolved.set(booking.id, time);
+        const evidence = resolved.get(booking.id) ?? bookingTemporalEvidence(booking, zone);
+        resolved.set(booking.id, evidence);
+        const { time } = evidence;
         const verified = time.status === 'verified';
         const startAtUtc = verified ? time.startAtUtc : null;
         const endAtUtc = verified ? time.endAtUtc : null;
@@ -219,8 +249,9 @@ export function createCombinedFutureTemporalService(client: PrismaClient = prism
           capacityVersion: block.capacityVersion,
           startAtUtc, endAtUtc,
           proof: verified ? 'verified' : time.reason,
+          effectiveTimeZone: evidence.zone, timeZoneSource: evidence.source,
         });
-        if (startAtUtc !== null) {
+        if (startAtUtc !== null && evidence.source === 'booking') {
           observations.push({
             alunoId: context.alunoId, contractId: context.contractId,
             sessionId: booking.id, capacity: block.capacity as ConflictCapacity,
@@ -228,10 +259,10 @@ export function createCombinedFutureTemporalService(client: PrismaClient = prism
           });
         }
       }
-      const uniqueVerified = new Map<string, { bookingId: string; start: string; end: string }>();
+      const uniqueVerified = new Map<string, { bookingId: string; start: string; end: string; fromBooking: boolean }>();
       for (const item of mappedSessions) {
         if (item.proof === 'verified') uniqueVerified.set(item.bookingId, {
-          bookingId: item.bookingId, start: item.startAtUtc!, end: item.endAtUtc!,
+          bookingId: item.bookingId, start: item.startAtUtc!, end: item.endAtUtc!, fromBooking: item.timeZoneSource === 'booking',
         });
       }
       const ordered = [...uniqueVerified.values()].sort((a, b) =>
@@ -242,10 +273,12 @@ export function createCombinedFutureTemporalService(client: PrismaClient = prism
         gaps.push({
           previousBookingId: ordered[i - 1].bookingId, nextBookingId: ordered[i].bookingId,
           hoursFromEndToStart: Number(hours.toFixed(3)), overlapsInTime: hours < 0,
+          timeZoneSource: ordered[i - 1].fromBooking && ordered[i].fromBooking ? 'booking' : 'preview_assumption',
         });
       }
-      const bound = new Set(mappedSessions.filter((item) => item.proof === 'verified')
-        .map((item) => item.capacityPrescriptionVersionId));
+      const sourceVerified = mappedSessions.filter((item) =>
+        item.proof === 'verified' && item.timeZoneSource === 'booking');
+      const bound = new Set(sourceVerified.map((item) => item.capacityPrescriptionVersionId));
       const evaluated = evaluateCombinedTrainingConflicts({
         alunoId: context.alunoId, contractId: context.contractId,
         windowStart: from.toISOString(), windowEnd: to.toISOString(),
@@ -254,11 +287,11 @@ export function createCombinedFutureTemporalService(client: PrismaClient = prism
       return {
         protocolVersion: COMBINED_CONFLICT_PROTOCOL_VERSION,
         assemblyVersionId: current.id, assemblyVersion: command.expectedCurrentVersion,
-        timeZone: zone, timeZoneBasis: 'explicit_preview_assumption',
+        timeZone: zone, timeZoneBasis: zone === null ? 'saved_bookings_only' : 'explicit_preview_assumption',
         coverage: 'partial',
         state: evaluated.state,
         temporalEvidenceStatus: mappedSessions.length > 0 &&
-          mappedSessions.every((item) => item.proof === 'verified')
+          sourceVerified.length === mappedSessions.length
           ? 'verified_bindings_only' : 'insufficient_data',
         mappedSessions, gaps,
         unlinkedCapacities: blocks.filter((block) => !bound.has(block.capacityPrescriptionVersionId))

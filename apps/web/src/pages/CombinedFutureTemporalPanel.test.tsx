@@ -127,6 +127,63 @@ describe('future temporal review UI binding', () => {
     ));
   });
 
+  it('distinguishes the zone stored with a booking from a simulated preview zone', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-06T12:00:00.000Z'));
+    const user = userEvent.setup();
+    const stored = { ...response.mappedSessions[0], effectiveTimeZone: 'America/Manaus',
+      timeZoneSource: 'booking' as const, startAtUtc: '2026-11-13T12:00:00.000Z' };
+    const simulated = { ...response.mappedSessions[0], bookingId: 'booking-2',
+      effectiveTimeZone: 'UTC', timeZoneSource: 'preview_assumption' as const };
+    vi.mocked(consolidatedPrescriptionService.getFutureBookingCandidates).mockResolvedValueOnce([
+      { ...bookings[0], bookingTimeZone: 'America/Manaus' }, { ...bookings[0], bookingId: 'booking-2' },
+    ]);
+    vi.mocked(consolidatedPrescriptionService.previewFutureTemporal).mockResolvedValueOnce({
+      ...response, mappedSessions: [stored, simulated], gaps: [{
+        previousBookingId: 'booking-2', nextBookingId: 'booking-1',
+        hoursFromEndToStart: 3, overlapsInTime: false, timeZoneSource: 'preview_assumption',
+      }],
+    });
+    render(page());
+    await user.click(screen.getByRole('button', { name: 'Consultar agendamentos futuros' }));
+    await screen.findByText(/Agendamento: booking-2/);
+    await user.click(bookingCheckbox('booking-1'));
+    expect(screen.getByRole('button', { name: 'Conferir intervalos futuros' })).toBeEnabled();
+    await user.click(bookingCheckbox('booking-2'));
+    expect(screen.getByRole('button', { name: 'Conferir intervalos futuros' })).toBeDisabled();
+    await user.click(screen.getByRole('checkbox', { name: /Confirmar fuso/ }));
+    await user.click(screen.getByRole('button', { name: 'Conferir intervalos futuros' }));
+    expect(await screen.findByText(/Fuso da reserva: America\/Manaus/)).toBeInTheDocument();
+    expect(screen.getByText(/Simulação com fuso assumido/)).toBeInTheDocument();
+    expect(screen.getByText(/Intervalo simulado: 3 h/)).toBeInTheDocument();
+  });
+
+  it('uses saved-zone selections across pages without assuming the browser zone', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-06T12:00:00.000Z'));
+    const user = userEvent.setup();
+    vi.mocked(consolidatedPrescriptionService.getFutureBookingCandidates)
+      .mockResolvedValueOnce(bookingPage(1, 80).map((item) => ({ ...item, bookingTimeZone: 'America/Manaus' })))
+      .mockResolvedValueOnce([{ ...bookings[0], bookingId: 'booking-81', bookingTimeZone: 'Asia/Tokyo' }]);
+    vi.mocked(consolidatedPrescriptionService.previewFutureTemporal).mockResolvedValueOnce({
+      ...response, timeZone: null, timeZoneBasis: 'saved_bookings_only',
+    });
+    render(page());
+    await user.click(screen.getByRole('button', { name: 'Consultar agendamentos futuros' }));
+    await screen.findByText(/Agendamento: booking-1 •/);
+    await user.click(bookingCheckbox('booking-1'));
+    await user.click(screen.getByRole('button', { name: /Próxima página/i }));
+    await screen.findByText(/Agendamento: booking-81 •/);
+    await user.click(bookingCheckbox('booking-81'));
+    expect(screen.getByRole('checkbox', { name: /Confirmar fuso/ })).not.toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Conferir intervalos futuros' }));
+    expect(consolidatedPrescriptionService.previewFutureTemporal).toHaveBeenCalledWith('student-a',
+      expect.objectContaining({ timeZone: null, bindings: ['booking-1', 'booking-81'].map((bookingId) => ({
+        bookingId, capacityPrescriptionVersionId: 'cyclic-v1', expectedBookingUpdatedAt: bookings[0].sourceUpdatedAt,
+      })) }));
+    expect(await screen.findByText(/Somente fusos salvos, sem simulação/)).toBeInTheDocument();
+  });
+
   it('R-539-01 preserves bookings and their source revisions across pages 1 and 2 in one preview', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-11-06T12:00:00.000Z'));
@@ -155,7 +212,7 @@ describe('future temporal review UI binding', () => {
     expect(await screen.findByText('Página 1 da consulta')).toBeInTheDocument();
     expect(bookingCheckbox('booking-1')).toBeChecked();
     expect(bookingCheckbox('booking-2', 1)).toBeChecked();
-    await user.click(screen.getByLabelText(/Confirmei que o fuso IANA informado/i));
+    await user.click(screen.getByLabelText(/Confirmar fuso/i));
     await user.click(screen.getByRole('button', { name: 'Conferir intervalos futuros' }));
     await waitFor(() => expect(consolidatedPrescriptionService.previewFutureTemporal).toHaveBeenCalledWith(
       'student-a', expect.objectContaining({
@@ -230,7 +287,7 @@ describe('future temporal review UI binding', () => {
     expect(bookingCheckbox('booking-1')).not.toBeChecked();
     expect(bookingCheckbox('booking-2', 1)).toBeChecked();
     expect(screen.getByText('2 de 80 agendamentos selecionados nesta consulta')).toBeInTheDocument();
-    await user.click(screen.getByLabelText(/Confirmei que o fuso IANA informado/i));
+    await user.click(screen.getByLabelText(/Confirmar fuso/i));
     await user.click(screen.getByRole('button', { name: 'Conferir intervalos futuros' }));
     await waitFor(() => expect(consolidatedPrescriptionService.previewFutureTemporal).toHaveBeenCalledWith(
       'student-a', expect.objectContaining({ bindings: [
@@ -336,8 +393,8 @@ describe('future temporal review UI binding', () => {
     const checkboxes = temporal.querySelectorAll('input[type="checkbox"]');
     expect(checkboxes.length).toBe(3);
     await user.click(checkboxes[0]);
-    await user.clear(screen.getByLabelText(/Fuso IANA da agenda/i));
-    await user.type(screen.getByLabelText(/Fuso IANA da agenda/i), 'UTC');
+    await user.clear(screen.getByLabelText(/Fuso IANA para simulação/i));
+    await user.type(screen.getByLabelText(/Fuso IANA para simulação/i), 'UTC');
     expect(screen.getByRole('button', { name: 'Conferir intervalos futuros' })).toBeDisabled();
     await user.click(checkboxes[2]);
     await user.click(screen.getByRole('button', { name: 'Conferir intervalos futuros' }));
@@ -433,7 +490,7 @@ describe('future temporal review UI binding', () => {
     await user.click(checkboxes[2]);
     await user.click(screen.getByRole('button', { name: 'Conferir intervalos futuros' }));
     expect(await screen.findByText(/Regras clínicas ainda não ativas/i)).toBeInTheDocument();
-    await user.type(screen.getByLabelText(/Fuso IANA da agenda/i), '/Other');
+    await user.type(screen.getByLabelText(/Fuso IANA para simulação/i), '/Other');
     expect(screen.queryByText(/Regras clínicas ainda não ativas/i)).not.toBeInTheDocument();
     view.rerender(page({ authorizationKey: 'actor-new-scope', canReadAgenda: false }));
     expect(screen.queryByText(/Agendamento: booking-1/)).not.toBeInTheDocument();
