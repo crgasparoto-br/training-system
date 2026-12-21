@@ -5,7 +5,7 @@ Aproveitar a largura dos monitores em telas densas, manter formulários legívei
 
 ## Contexto
 - Issue: https://github.com/crgasparoto-br/training-system/issues/553
-- Fontes: `docs/visual-guidelines.md` e `design-interface/SKILL.md` no repositório `crgasparoto-br/skill` branch `develop`.
+- Fontes para novas alterações: `docs/visual-guidelines.md` deste produto e [`design-interface/SKILL.md` na branch `main` do repositório central](https://github.com/crgasparoto-br/skill/blob/main/design-interface/SKILL.md). Registrar o commit da Skill usado; evidências anteriores permanecem vinculadas à versão original.
 - Base: `develop`; não fazer merge sem autorização.
 
 ## Fora de escopo
