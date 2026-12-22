@@ -50,97 +50,91 @@ SELECT (current_user=session_user)::text || '|' || current_setting('server_versi
 FROM pg_roles rol JOIN pg_database db ON db.datname=current_database()
 WHERE rol.rolname=current_user;" 2>"$scratch/fixture.err")
 [[ $facts =~ ^true\|16[0-9]{4}\|false\|false\|true\|true\|true$ ]] || exit 66
-printf 'wrapper_fixture=validated\n'
+printf 'validator_fixture=validated\n'
 
-# Each psql operation happens as the same authenticated, ordinary DB owner.
-# Only fixture SQL is executed; no Prisma command, real migration or ledger.
+# Distinguish target-function ACL during CREATE validation, not callee ACL
+# at invocation. No user migration, Prisma, role elevation or validator setting change.
 probe_rc=0
 as_owner -qAt -v VERBOSITY=sqlstate >"$scratch/probe.out" 2>"$scratch/probe.err" <<'SQL' || probe_rc=$?
 BEGIN;
 CREATE SCHEMA issue559_fixture;
-CREATE FUNCTION issue559_fixture.dummy_callee(integer) RETURNS integer
-  LANGUAGE SQL AS 'SELECT $1';
-REVOKE EXECUTE ON FUNCTION issue559_fixture.dummy_callee(integer) FROM PUBLIC, CURRENT_USER;
-CREATE FUNCTION issue559_fixture.dummy_wrapper(integer) RETURNS integer
-  LANGUAGE SQL SECURITY INVOKER AS 'SELECT $1';
-COMMIT;
-
-BEGIN READ ONLY;
+CREATE FUNCTION issue559_fixture.dummy_target(integer DEFAULT 1)
+RETURNS TABLE(n integer) LANGUAGE plpgsql AS $fn$
+BEGIN RETURN QUERY SELECT $1; END;
+$fn$;
 SELECT current_setting('check_function_bodies') = 'on'
        AND current_user = session_user AND current_user = pg_get_userbyid(p.proowner)
-       AND NOT has_function_privilege(current_user, p.oid, 'EXECUTE')
-       AND NOT EXISTS (
-         SELECT FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
-         WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE'
-       )
-       AND has_function_privilege(current_user, w.oid, 'EXECUTE')
-       AND current_user = pg_get_userbyid(w.proowner) AND NOT w.prosecdef AS fixture_acl_ok
-FROM pg_proc p CROSS JOIN pg_proc w
-WHERE p.oid = 'issue559_fixture.dummy_callee(integer)'::regprocedure
-  AND w.oid = 'issue559_fixture.dummy_wrapper(integer)'::regprocedure \gset
-\if :fixture_acl_ok
+       AND NOT p.prosecdef AND has_function_privilege(current_user,p.oid,'EXECUTE')
+       AS fixture_ok
+FROM pg_proc p WHERE p.oid = 'issue559_fixture.dummy_target(integer)'::regprocedure \gset
+\if :fixture_ok
 \else
   SELECT 1 / 0;
 \endif
-\set ON_ERROR_STOP off
-SELECT issue559_fixture.dummy_callee(1) \g /dev/null
-\set callee_state :SQLSTATE
-\set ON_ERROR_STOP on
-ROLLBACK;
-\echo callee_sqlstate :callee_state
+CREATE OR REPLACE FUNCTION issue559_fixture.dummy_target(integer DEFAULT 1)
+RETURNS TABLE(n integer) LANGUAGE plpgsql AS $fn$
+BEGIN RETURN QUERY SELECT $1 + 1; END;
+$fn$;
+\set positive_state :SQLSTATE
+COMMIT;
+\echo positive_definition_sqlstate :positive_state
+
+BEGIN;
+REVOKE EXECUTE ON FUNCTION issue559_fixture.dummy_target(integer) FROM PUBLIC, CURRENT_USER;
+COMMIT;
+
+BEGIN READ ONLY;
+SELECT p.oid::text AS prior_oid, p.proacl::text AS prior_acl, p.prosrc AS prior_src,
+       current_setting('check_function_bodies') = 'on'
+       AND current_user = session_user AND current_user = pg_get_userbyid(p.proowner)
+       AND NOT p.prosecdef AND NOT has_function_privilege(current_user,p.oid,'EXECUTE')
+       AND NOT EXISTS (
+         SELECT FROM aclexplode(coalesce(p.proacl, acldefault('f',p.proowner))) a
+         WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE'
+       ) AS fixture_ok
+FROM pg_proc p WHERE p.oid = 'issue559_fixture.dummy_target(integer)'::regprocedure \gset
+\if :fixture_ok
+\else
+  SELECT 1 / 0;
+\endif
+COMMIT;
 
 BEGIN;
 \set ON_ERROR_STOP off
-CREATE OR REPLACE FUNCTION issue559_fixture.dummy_wrapper(integer) RETURNS integer
-  LANGUAGE SQL SECURITY INVOKER AS 'SELECT issue559_fixture.dummy_callee($1)';
-\set definition_failed :ERROR
-\set definition_state :SQLSTATE
+CREATE OR REPLACE FUNCTION issue559_fixture.dummy_target(integer DEFAULT 1)
+RETURNS TABLE(n integer) LANGUAGE plpgsql AS $fn$
+BEGIN RETURN QUERY SELECT $1 + 2; END;
+$fn$;
+\set negative_state :SQLSTATE
 \set ON_ERROR_STOP on
-\echo definition_sqlstate :definition_state
-\if :definition_failed
-  ROLLBACK;
-  \echo invocation_sqlstate not_observed
-\else
-  SELECT NOT has_function_privilege(current_user,
-           'issue559_fixture.dummy_callee(integer)','EXECUTE')
-         AND has_function_privilege(current_user, oid,'EXECUTE')
-         AND NOT prosecdef AS fixture_acl_ok
-  FROM pg_proc WHERE oid='issue559_fixture.dummy_wrapper(integer)'::regprocedure \gset
-  \if :fixture_acl_ok
-  \else
-    SELECT 1 / 0;
-  \endif
-  COMMIT;
+ROLLBACK;
+\echo revoked_definition_sqlstate :negative_state
 
-  BEGIN READ ONLY;
-  \set ON_ERROR_STOP off
-  SELECT issue559_fixture.dummy_wrapper(1) \g /dev/null
-  \set invocation_state :SQLSTATE
-  \set ON_ERROR_STOP on
-  ROLLBACK;
-  \echo invocation_sqlstate :invocation_state
-\endif
+BEGIN READ ONLY;
+SELECT p.oid::text = :'prior_oid' AND p.proacl::text = :'prior_acl' AND p.prosrc = :'prior_src'
+       AND current_user = session_user AND current_user = pg_get_userbyid(p.proowner)
+       AND NOT p.prosecdef AND NOT has_function_privilege(current_user,p.oid,'EXECUTE')
+       AND NOT EXISTS (
+         SELECT FROM aclexplode(coalesce(p.proacl, acldefault('f',p.proowner))) a
+         WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE'
+       ) AS fixture_unchanged
+FROM pg_proc p WHERE p.oid = 'issue559_fixture.dummy_target(integer)'::regprocedure \gset
+COMMIT;
+\echo revoked_target_unchanged :fixture_unchanged
 SQL
 
 # Do not relay psql stderr, query text, passwords or malformed fixture output.
 mapfile -t result < "$scratch/probe.out"
 if (( probe_rc != 0 || ${#result[@]} != 3 )); then
-  printf 'wrapper_probe=unavailable\n'
+  printf 'validator_probe=unavailable\n'
   exit 67
 fi
-[[ ${result[0]} =~ ^callee_sqlstate\ ([0-9A-Z]{5})$ &&
-   ${result[1]} =~ ^definition_sqlstate\ ([0-9A-Z]{5})$ &&
-   ${result[2]} =~ ^invocation_sqlstate\ ([0-9A-Z]{5}|not_observed)$ ]] || {
-  printf 'wrapper_probe=unavailable\n'
+[[ ${result[0]} == 'positive_definition_sqlstate 00000' &&
+   ${result[1]} =~ ^revoked_definition_sqlstate\ ([0-9A-Z]{5})$ &&
+   ${result[2]} =~ ^revoked_target_unchanged\ ([tf])$ ]] || {
+  printf 'validator_probe=unavailable\n'
   exit 67
 }
-if [[ ${result[1]} == 'definition_sqlstate 00000' ]]; then
-  [[ ${result[2]} != 'invocation_sqlstate not_observed' ]] || exit 67
-else
-  [[ ${result[2]} == 'invocation_sqlstate not_observed' ]] || exit 67
-fi
 printf '%s\n' "${result[@]}"
-# Only the expected positive definition / negative invocation is a pass.
-[[ ${result[0]} == 'callee_sqlstate 42501' &&
-   ${result[1]} == 'definition_sqlstate 00000' &&
-   ${result[2]} == 'invocation_sqlstate 42501' ]]
+[[ ${result[1]} == 'revoked_definition_sqlstate 42501' &&
+   ${result[2]} == 'revoked_target_unchanged t' ]]
