@@ -84,8 +84,50 @@ SELECT 'migration_ledger', expected.name, count(m.id),
        coalesce(max(m.applied_steps_count), 0)
 FROM expected LEFT JOIN public._prisma_migrations m ON m.migration_name = expected.name
 GROUP BY expected.name ORDER BY expected.name;
+
+-- Keep ledger.logs inside PostgreSQL. The adapter emits only approved bounded
+-- tokens for the sole unfinished row of the exact failed migration.
+WITH failed AS (
+  SELECT logs FROM public._prisma_migrations
+  WHERE migration_name = '20260730190000_close_issue_246_persistence_bypasses'
+    AND finished_at IS NULL AND rolled_back_at IS NULL
+), one_log AS (
+  SELECT logs FROM failed WHERE (SELECT count(*) FROM failed) = 1
+    AND logs IS NOT NULL AND octet_length(logs) <= 1048576
+), debug AS (
+  SELECT regexp_replace(hit[2], $re$"(?:[^"\\]|\\.)*"$re$, '""', 'g') AS fields
+  FROM one_log CROSS JOIN LATERAL regexp_matches(
+    logs, $re$(^|\n)(DbError \{[^\r\n]*\})\r?(?=\n|$)$re$, 'g') AS match_row(hit)
+), hits(kind, token) AS (
+  SELECT 'sqlstate', hit[2] FROM one_log CROSS JOIN LATERAL regexp_matches(
+    logs, $re$(^|\n)Database error code:[ \t]*([0-9A-Z]{5})[ \t\r]*(?=\n|$)$re$, 'g') AS match_row(hit)
+  UNION ALL
+  SELECT 'sqlstate', hit[1] FROM debug CROSS JOIN LATERAL regexp_matches(
+    fields, $re$, code: SqlState\(E([0-9A-Z]{5})\),$re$, 'g') AS match_row(hit)
+  UNION ALL
+  SELECT 'original_position', hit[1] FROM debug CROSS JOIN LATERAL regexp_matches(
+    fields, $re$, position: Some\(Original\(([1-9][0-9]{0,8})\)\),$re$, 'g') AS match_row(hit)
+  UNION ALL
+  SELECT 'statement_ordinal', hit[2] FROM one_log CROSS JOIN LATERAL regexp_matches(
+    logs, $re$(^|\n)Please check the query number ([1-9][0-9]{0,8}) from the migration file\.\r?(?=\n|$)$re$, 'g') AS match_row(hit)
+), result AS (
+  SELECT k.name,
+         CASE count(DISTINCT hits.token)
+           WHEN 0 THEN 'unknown'
+           WHEN 1 THEN min(hits.token)
+           ELSE 'conflict'
+         END AS value
+  FROM (VALUES ('sqlstate'), ('original_position'), ('statement_ordinal')) AS k(name)
+  LEFT JOIN hits ON hits.kind = k.name
+  GROUP BY k.name
+)
+SELECT 'target_failure_diagnostic', '20260730190000', (SELECT count(*) FROM failed),
+       (SELECT value FROM result WHERE name = 'sqlstate'),
+       (SELECT value FROM result WHERE name = 'original_position'),
+       (SELECT value FROM result WHERE name = 'statement_ordinal');
 \else
 \echo ledger_absent
+\echo target_failure_diagnostic|20260730190000|0|unknown|unknown|unknown
 \endif
 COMMIT;
 SQL
