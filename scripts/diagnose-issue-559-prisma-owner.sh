@@ -50,117 +50,97 @@ SELECT (current_user=session_user)::text || '|' || current_setting('server_versi
 FROM pg_roles rol JOIN pg_database db ON db.datname=current_database()
 WHERE rol.rolname=current_user;" 2>"$scratch/fixture.err")
 [[ $facts =~ ^true\|16[0-9]{4}\|false\|false\|true\|true\|true$ ]] || exit 66
-printf 'source=%s\nsame-session-user|version|superuser|bypassrls|db-owner|no-ledger|no-tables=%s\n' "$EXPECTED_COMMIT_SHA" "$facts"
-printf 'versioned_migrations=%s\n' "$(git ls-files 'apps/api/prisma/migrations/*/migration.sql' | wc -l | tr -d ' ')"
+printf 'wrapper_fixture=validated\n'
 
-unset DIRECT_URL SHADOW_DATABASE_URL MIGRATION_DATABASE_URL
-export DATABASE_URL="postgresql://$owner:$secret@127.0.0.1:$port/$db?schema=public"
-deploy_rc=0
-pnpm --filter @corrida/api db:migrate:prod >"$scratch/deploy.log" 2>&1 || deploy_rc=$?
-printf 'deploy_exit=%s\n' "$deploy_rc"
-# No raw Prisma log, host, credentials or ledger logs. Only allow-listed codes.
-grep -Eo 'P[[:digit:]]{4}|(^|[^[:alnum:]])(42501|25P02|2BP01)([^[:alnum:]]|$)' "$scratch/deploy.log" |
-  grep -Eo 'P[[:digit:]]{4}|42501|25P02|2BP01' | sort -u |
-  sed 's/^/deploy_code=/' || true
+# Each psql operation happens as the same authenticated, ordinary DB owner.
+# Only fixture SQL is executed; no Prisma command, real migration or ledger.
+probe_rc=0
+as_owner -qAt -v VERBOSITY=sqlstate >"$scratch/probe.out" 2>"$scratch/probe.err" <<'SQL' || probe_rc=$?
+BEGIN;
+CREATE SCHEMA issue559_fixture;
+CREATE FUNCTION issue559_fixture.dummy_callee(integer) RETURNS integer
+  LANGUAGE SQL AS 'SELECT $1';
+REVOKE EXECUTE ON FUNCTION issue559_fixture.dummy_callee(integer) FROM PUBLIC, CURRENT_USER;
+CREATE FUNCTION issue559_fixture.dummy_wrapper(integer) RETURNS integer
+  LANGUAGE SQL SECURITY INVOKER AS 'SELECT $1';
+COMMIT;
 
-# Each inspection uses a new session/read-only transaction, never the failed
-# migration transaction. A missing ledger is reported, not hand-written.
-ledger_rc=0
-as_owner -qAt >"$scratch/ledger.safe" 2>"$scratch/ledger.err" <<'SQL' || ledger_rc=$?
 BEGIN READ ONLY;
-SELECT (to_regclass('public._prisma_migrations') IS NOT NULL) AS ledger_exists \gset
-\if :ledger_exists
-SELECT 'ledger_totals', count(*) FILTER (WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL),
-       count(*) FILTER (WHERE finished_at IS NULL AND rolled_back_at IS NULL)
-FROM public._prisma_migrations;
-WITH expected(name) AS (VALUES
-  ('20260730180000_restrict_legacy_adipometry_draft_overloads'),
-  ('20260730190000_close_issue_246_persistence_bypasses')
-)
-SELECT 'migration_ledger', expected.name, count(m.id),
-       count(m.id) FILTER (WHERE m.finished_at IS NOT NULL AND m.rolled_back_at IS NULL),
-       count(m.id) FILTER (WHERE m.finished_at IS NULL AND m.rolled_back_at IS NULL),
-       count(m.id) FILTER (WHERE m.rolled_back_at IS NOT NULL),
-       coalesce(max(m.applied_steps_count), 0)
-FROM expected LEFT JOIN public._prisma_migrations m ON m.migration_name = expected.name
-GROUP BY expected.name ORDER BY expected.name;
-
--- Keep ledger.logs inside PostgreSQL. The adapter emits only approved bounded
--- tokens for the sole unfinished row of the exact failed migration.
-WITH failed AS (
-  SELECT logs FROM public._prisma_migrations
-  WHERE migration_name = '20260730190000_close_issue_246_persistence_bypasses'
-    AND finished_at IS NULL AND rolled_back_at IS NULL
-), one_log AS (
-  SELECT logs FROM failed WHERE (SELECT count(*) FROM failed) = 1
-    AND logs IS NOT NULL AND octet_length(logs) <= 1048576
-), debug AS (
-  SELECT regexp_replace(hit[2], $re$"(?:[^"\\]|\\.)*"$re$, '""', 'g') AS fields
-  FROM one_log CROSS JOIN LATERAL regexp_matches(
-    logs, $re$(^|\n)(DbError \{[^\r\n]*\})\r?(?=\n|$)$re$, 'g') AS match_row(hit)
-), hits(kind, token) AS (
-  SELECT 'sqlstate', hit[2] FROM one_log CROSS JOIN LATERAL regexp_matches(
-    logs, $re$(^|\n)Database error code:[ \t]*([0-9A-Z]{5})[ \t\r]*(?=\n|$)$re$, 'g') AS match_row(hit)
-  UNION ALL
-  SELECT 'sqlstate', hit[1] FROM debug CROSS JOIN LATERAL regexp_matches(
-    fields, $re$, code: SqlState\(E([0-9A-Z]{5})\),$re$, 'g') AS match_row(hit)
-  UNION ALL
-  SELECT 'original_position', hit[1] FROM debug CROSS JOIN LATERAL regexp_matches(
-    fields, $re$, position: Some\(Original\(([1-9][0-9]{0,8})\)\),$re$, 'g') AS match_row(hit)
-  UNION ALL
-  SELECT 'statement_ordinal', hit[2] FROM one_log CROSS JOIN LATERAL regexp_matches(
-    logs, $re$(^|\n)Please check the query number ([1-9][0-9]{0,8}) from the migration file\.\r?(?=\n|$)$re$, 'g') AS match_row(hit)
-), result AS (
-  SELECT k.name,
-         CASE count(DISTINCT hits.token)
-           WHEN 0 THEN 'unknown'
-           WHEN 1 THEN min(hits.token)
-           ELSE 'conflict'
-         END AS value
-  FROM (VALUES ('sqlstate'), ('original_position'), ('statement_ordinal')) AS k(name)
-  LEFT JOIN hits ON hits.kind = k.name
-  GROUP BY k.name
-)
-SELECT 'target_failure_diagnostic', '20260730190000', (SELECT count(*) FROM failed),
-       (SELECT value FROM result WHERE name = 'sqlstate'),
-       (SELECT value FROM result WHERE name = 'original_position'),
-       (SELECT value FROM result WHERE name = 'statement_ordinal');
+SELECT current_setting('check_function_bodies') = 'on'
+       AND current_user = session_user AND current_user = pg_get_userbyid(p.proowner)
+       AND NOT has_function_privilege(current_user, p.oid, 'EXECUTE')
+       AND NOT EXISTS (
+         SELECT FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+         WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE'
+       )
+       AND has_function_privilege(current_user, w.oid, 'EXECUTE')
+       AND current_user = pg_get_userbyid(w.proowner) AND NOT w.prosecdef AS fixture_acl_ok
+FROM pg_proc p CROSS JOIN pg_proc w
+WHERE p.oid = 'issue559_fixture.dummy_callee(integer)'::regprocedure
+  AND w.oid = 'issue559_fixture.dummy_wrapper(integer)'::regprocedure \gset
+\if :fixture_acl_ok
 \else
-\echo ledger_absent
-\echo target_failure_diagnostic|20260730190000|0|unknown|unknown|unknown
+  SELECT 1 / 0;
 \endif
-COMMIT;
-SQL
-acl_rc=0
-as_owner -qAt >"$scratch/acl.safe" 2>"$scratch/acl.err" <<'SQL' || acl_rc=$?
-BEGIN READ ONLY;
-SELECT 'public_schema', has_schema_privilege(current_user, 'public', 'USAGE'),
-       has_schema_privilege(current_user, 'public', 'CREATE');
-SELECT 'function_acl', p.proname, pg_get_function_identity_arguments(p.oid),
-       pg_get_userbyid(p.proowner) = current_user,
-       has_function_privilege(current_user, p.oid, 'EXECUTE'),
-       EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
-               WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE')
-FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-WHERE n.nspname = 'public'
-  AND p.proname IN ('createAdipometryDraft', 'roundAdipometryValue',
-    'allocateAdipometryAssessmentIdentity', 'canonicalizeAdipometryCompletion',
-    'validateAdipometryAuditEvent', 'recordAdipometryAuditEvent')
-ORDER BY p.proname, pg_get_function_identity_arguments(p.oid);
-SELECT 'audit_event_table', c.oid IS NOT NULL,
-       coalesce(pg_get_userbyid(c.relowner) = current_user, false),
-       coalesce(has_table_privilege(current_user, c.oid, 'INSERT'), false),
-       EXISTS (SELECT 1 FROM aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) a
-               WHERE a.grantee = 0 AND a.privilege_type = 'INSERT')
-FROM (VALUES (to_regclass('public."AdipometryAuditEvent"'))) t(oid)
-LEFT JOIN pg_class c ON c.oid = t.oid;
-COMMIT;
-SQL
-printf 'ledger_capture_exit=%s\nacl_capture_exit=%s\n' "$ledger_rc" "$acl_rc"
-# Only projections above are emitted, never stderr or unsanitized migration output.
-cat "$scratch/ledger.safe" "$scratch/acl.safe"
+\set ON_ERROR_STOP off
+SELECT issue559_fixture.dummy_callee(1) \g /dev/null
+\set callee_state :SQLSTATE
+\set ON_ERROR_STOP on
+ROLLBACK;
+\echo callee_sqlstate :callee_state
 
-status_rc=0
-pnpm --filter @corrida/api exec prisma migrate status --schema prisma/schema.prisma >"$scratch/status.log" 2>&1 || status_rc=$?
-printf 'status_exit=%s\n' "$status_rc"
-(( deploy_rc == 0 && status_rc == 0 && ledger_rc == 0 && acl_rc == 0 ))
+BEGIN;
+\set ON_ERROR_STOP off
+CREATE OR REPLACE FUNCTION issue559_fixture.dummy_wrapper(integer) RETURNS integer
+  LANGUAGE SQL SECURITY INVOKER AS 'SELECT issue559_fixture.dummy_callee($1)';
+\set definition_failed :ERROR
+\set definition_state :SQLSTATE
+\set ON_ERROR_STOP on
+\echo definition_sqlstate :definition_state
+\if :definition_failed
+  ROLLBACK;
+  \echo invocation_sqlstate not_observed
+\else
+  SELECT NOT has_function_privilege(current_user,
+           'issue559_fixture.dummy_callee(integer)','EXECUTE')
+         AND has_function_privilege(current_user, oid,'EXECUTE')
+         AND NOT prosecdef AS fixture_acl_ok
+  FROM pg_proc WHERE oid='issue559_fixture.dummy_wrapper(integer)'::regprocedure \gset
+  \if :fixture_acl_ok
+  \else
+    SELECT 1 / 0;
+  \endif
+  COMMIT;
+
+  BEGIN READ ONLY;
+  \set ON_ERROR_STOP off
+  SELECT issue559_fixture.dummy_wrapper(1) \g /dev/null
+  \set invocation_state :SQLSTATE
+  \set ON_ERROR_STOP on
+  ROLLBACK;
+  \echo invocation_sqlstate :invocation_state
+\endif
+SQL
+
+# Do not relay psql stderr, query text, passwords or malformed fixture output.
+mapfile -t result < "$scratch/probe.out"
+if (( probe_rc != 0 || ${#result[@]} != 3 )); then
+  printf 'wrapper_probe=unavailable\n'
+  exit 67
+fi
+[[ ${result[0]} =~ ^callee_sqlstate\ ([0-9A-Z]{5})$ &&
+   ${result[1]} =~ ^definition_sqlstate\ ([0-9A-Z]{5})$ &&
+   ${result[2]} =~ ^invocation_sqlstate\ ([0-9A-Z]{5}|not_observed)$ ]] || {
+  printf 'wrapper_probe=unavailable\n'
+  exit 67
+}
+if [[ ${result[1]} == 'definition_sqlstate 00000' ]]; then
+  [[ ${result[2]} != 'invocation_sqlstate not_observed' ]] || exit 67
+else
+  [[ ${result[2]} == 'invocation_sqlstate not_observed' ]] || exit 67
+fi
+printf '%s\n' "${result[@]}"
+# Only the expected positive definition / negative invocation is a pass.
+[[ ${result[0]} == 'callee_sqlstate 42501' &&
+   ${result[1]} == 'definition_sqlstate 00000' &&
+   ${result[2]} == 'invocation_sqlstate 42501' ]]
