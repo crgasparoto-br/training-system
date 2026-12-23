@@ -17,8 +17,8 @@ service_identity=$(docker inspect --format '{{.Id}}|{{.Config.Image}}|{{.State.R
 port=$(docker port "$CI_POSTGRES_CONTAINER_ID" 5432/tcp | sed -nE 's/^0\.0\.0\.0:([0-9]+)$/\1/p')
 [[ $port =~ ^[0-9]{1,5}$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || exit 65
 
-migration=20261223002000_issue_559_empty_install_v2
-migration_sha=ab933c2613135c20f6f6c1393694867fa2f9ba686bc011aeea4364389344bcc8
+migration=20261223004000_issue_559_empty_install_v3
+migration_sha=33cce10a8ba6e1741d9b87049b5deb3080854a3b2666a1f42db0ca32f345b034
 fixture="scripts/fixtures/issue-559/migrations/$migration/migration.sql"
 schema=apps/api/prisma/schema.prisma
 lock=apps/api/prisma/migrations/migration_lock.toml

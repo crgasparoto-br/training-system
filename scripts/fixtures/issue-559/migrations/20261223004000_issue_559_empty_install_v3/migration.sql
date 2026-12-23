@@ -1,4 +1,4 @@
--- #559 candidate v1: exact-cut generated prototype (v2 catalog guard), isolated fixtures only.
+-- #559 candidate v3: isolated fixtures only; preserve original shape CHECK forms.
 BEGIN;
 SET LOCAL standard_conforming_strings = on;
 SET LOCAL search_path = pg_catalog, public;
@@ -9780,7 +9780,7 @@ ALTER TABLE ONLY public."StudentParqProfessionalReview" ADD CONSTRAINT "StudentP
 
 ALTER TABLE ONLY public."StudentParqSubmission" ADD CONSTRAINT "StudentParqSubmission_positiveCount_check" CHECK (("positiveCount" >= 0));
 
-ALTER TABLE ONLY public."WorkoutCyclicStage" ADD CONSTRAINT "WorkoutCyclicStage_shape_check" CHECK (((("position" >= 1) AND ("position" <= 40)) AND (kind = ANY (ARRAY['warmup'::text, 'work'::text, 'recovery'::text, 'cooldown'::text, 'repeat'::text])) AND ((notes IS NULL) OR (char_length(notes) <= 500)) AND (((kind = 'repeat'::text) AND ("repeatCount" IS NOT NULL) AND (("repeatCount" >= 2) AND ("repeatCount" <= 100)) AND ("durationUnit" IS NULL) AND ("durationValue" IS NULL) AND ("targetKind" IS NULL) AND ("targetValue" IS NULL) AND ("targetMin" IS NULL) AND ("targetMax" IS NULL) AND ("inclinePercent" IS NULL) AND ("cadenceSpm" IS NULL)) OR ((kind <> 'repeat'::text) AND ("repeatCount" IS NULL) AND ("durationUnit" IS NOT NULL) AND ("durationUnit" = ANY (ARRAY['seconds'::text, 'meters'::text])) AND ("durationValue" IS NOT NULL) AND ("durationValue" > (0)::double precision) AND ("durationValue" <= (
+ALTER TABLE ONLY public."WorkoutCyclicStage" ADD CONSTRAINT "WorkoutCyclicStage_shape_check" CHECK ((("position" BETWEEN 1 AND 40) AND (kind = ANY (ARRAY['warmup'::text, 'work'::text, 'recovery'::text, 'cooldown'::text, 'repeat'::text])) AND ((notes IS NULL) OR (char_length(notes) <= 500)) AND (((kind = 'repeat'::text) AND ("repeatCount" IS NOT NULL) AND (("repeatCount" >= 2) AND ("repeatCount" <= 100)) AND ("durationUnit" IS NULL) AND ("durationValue" IS NULL) AND ("targetKind" IS NULL) AND ("targetValue" IS NULL) AND ("targetMin" IS NULL) AND ("targetMax" IS NULL) AND ("inclinePercent" IS NULL) AND ("cadenceSpm" IS NULL)) OR ((kind <> 'repeat'::text) AND ("repeatCount" IS NULL) AND ("durationUnit" IS NOT NULL) AND ("durationUnit" = ANY (ARRAY['seconds'::text, 'meters'::text])) AND ("durationValue" IS NOT NULL) AND ("durationValue" > (0)::double precision) AND ("durationValue" <= (
 CASE
     WHEN ("durationUnit" = 'seconds'::text) THEN 86400
     ELSE 1000000
@@ -9856,7 +9856,7 @@ ALTER TABLE ONLY public."WorkoutExercisePlannedSet" ADD CONSTRAINT "WorkoutExerc
 
 ALTER TABLE ONLY public."WorkoutReleasedExerciseSnapshot" ADD CONSTRAINT "WorkoutReleasedExerciseSnapshot_name_check" CHECK ((jsonb_typeof((catalog -> 'name'::text)) = 'string'::text));
 
-ALTER TABLE ONLY public."WorkoutResistanceGroup" ADD CONSTRAINT "WorkoutResistanceGroup_shape_check" CHECK (((("position" >= 1) AND ("position" <= 30)) AND (kind = ANY (ARRAY['superserie'::text, 'bi_set'::text, 'tri_set'::text, 'circuito'::text, 'bloco_tecnico'::text, 'mobilidade'::text, 'finalizacao'::text])) AND ((rounds IS NULL) OR ((rounds >= 1) AND (rounds <= 100))) AND (("restBetweenExercisesSec" IS NULL) OR (("restBetweenExercisesSec" >= 0) AND ("restBetweenExercisesSec" <= 86400))) AND (("restBetweenRoundsSec" IS NULL) OR (("restBetweenRoundsSec" >= 0) AND ("restBetweenRoundsSec" <= 86400))) AND ((notes IS NULL) OR (char_length(notes) <= 500))));
+ALTER TABLE ONLY public."WorkoutResistanceGroup" ADD CONSTRAINT "WorkoutResistanceGroup_shape_check" CHECK ((("position" BETWEEN 1 AND 30) AND (kind = ANY (ARRAY['superserie'::text, 'bi_set'::text, 'tri_set'::text, 'circuito'::text, 'bloco_tecnico'::text, 'mobilidade'::text, 'finalizacao'::text])) AND ((rounds IS NULL) OR ((rounds >= 1) AND (rounds <= 100))) AND (("restBetweenExercisesSec" IS NULL) OR (("restBetweenExercisesSec" >= 0) AND ("restBetweenExercisesSec" <= 86400))) AND (("restBetweenRoundsSec" IS NULL) OR (("restBetweenRoundsSec" >= 0) AND ("restBetweenRoundsSec" <= 86400))) AND ((notes IS NULL) OR (char_length(notes) <= 500))));
 
 ALTER TABLE ONLY public."WorkoutResistanceGroupMember" ADD CONSTRAINT "WorkoutResistanceGroupMember_position_check" CHECK ((("position" >= 1) AND ("position" <= 20)));
 
