@@ -1,4 +1,4 @@
--- #559 candidate v3: isolated fixtures only; preserve original shape CHECK forms.
+-- #559 candidate v4: isolated fixtures only; preserve original shape CHECK forms.
 BEGIN;
 SET LOCAL standard_conforming_strings = on;
 SET LOCAL search_path = pg_catalog, public;
@@ -27,7 +27,7 @@ BEGIN
                   AND relname NOT IN ('_prisma_migrations','_prisma_migrations_pkey'))
      OR (SELECT count(*) FROM public._prisma_migrations) <> 1
      OR NOT EXISTS (SELECT FROM public._prisma_migrations
-                    WHERE migration_name='20261223002000_issue_559_empty_install_v2' AND
+                    WHERE migration_name='20261223010000_issue_559_empty_install_v4' AND
                     rolled_back_at IS NULL AND finished_at IS NULL AND applied_steps_count=0)
   THEN RAISE EXCEPTION 'Issue 559: refusing non-fixture or non-empty lineage'; END IF;
 

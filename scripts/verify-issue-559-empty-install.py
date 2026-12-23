@@ -4,8 +4,8 @@ import datetime, json, re, sys, uuid
 from pathlib import Path
 
 from issue_559_schema_diagnostics import SCHEMA_FINGERPRINT, fingerprint, need, schema_diagnostic, schema_projection
-MIGRATION='20261223004000_issue_559_empty_install_v3'
-MIGRATION_SHA='33cce10a8ba6e1741d9b87049b5deb3080854a3b2666a1f42db0ca32f345b034'
+MIGRATION='20261223010000_issue_559_empty_install_v4'
+MIGRATION_SHA='b6a3e1ae1d81191a58c85589bdf11f41695d42059fae707f17fba32c028c8739'
 ROLE_UNIVERSE='b46e853b13482cbbc28a8287778b40ed790f3d3728064deac888ad179b8fdd97'
 FACETS={
   "relationAcl": "b1717c0b1ab2c0dc648380af6256d2c7de5226d865beaad9015b79079c45d440",
