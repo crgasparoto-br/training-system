@@ -65,11 +65,16 @@ jobs:
     if: github.event_name == 'pull_request' && needs.classify.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      exact_commit: ${{ steps.preview_identity.outputs.exact_commit }}
+      exact_base: ${{ steps.preview_identity.outputs.exact_base }}
+      exact_head: ${{ steps.preview_identity.outputs.exact_head }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - name: Verify merge preview identity
+        id: preview_identity
         env:
           EXPECTED_MERGE_SHA: ${{ github.sha }}
         shell: bash
@@ -81,6 +86,8 @@ jobs:
           git fetch --no-tags origin "${{ github.event.pull_request.base.ref }}"
           git merge-base --is-ancestor "$(git rev-parse HEAD^1)" "origin/${{ github.event.pull_request.base.ref }}"
           test "$(git rev-parse HEAD^2)" = "${{ github.event.pull_request.head.sha }}"
+          printf 'exact_commit=%s\nexact_base=%s\nexact_head=%s\n' \
+            "$(git rev-parse HEAD)" "$(git rev-parse HEAD^1)" "$(git rev-parse HEAD^2)" >> "$GITHUB_OUTPUT"
       - if: needs.classify.outputs.code_changed == 'true'
         uses: pnpm/action-setup@v4
         with:
@@ -285,17 +292,39 @@ jobs:
           node-version: 20
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Diagnose issue 559 Prisma migration under an isolated database owner
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'diagnostics/issue-559-prisma-owner-ci' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          CI_POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
+          EXPECTED_COMMIT_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/diagnose-issue-559-prisma-owner.sh
       - name: Install Puppeteer browser
         run: pnpm --filter @corrida/api exec puppeteer browsers install chrome
       - name: Generate Prisma Client
         run: pnpm --filter @corrida/api exec prisma generate
       - name: Verify critical database and migration regressions
         shell: bash
+        env:
+          CI_POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
+          ISSUE559_PR_NUMBER: ${{ github.event.pull_request.number }}
+          ISSUE559_HEAD: ${{ github.event.pull_request.head.sha }}
+          ISSUE559_BASE: ${{ github.event.pull_request.base.sha }}
+          ISSUE559_VERIFIED_PREVIEW: ${{ needs.merge_preview.outputs.exact_commit }}
+          ISSUE559_PREVIEW_BASE: ${{ needs.merge_preview.outputs.exact_base }}
+          ISSUE559_PREVIEW_HEAD: ${{ needs.merge_preview.outputs.exact_head }}
         run: |
           set -euo pipefail
           bash scripts/verify-adipometry-migration-existing-data.sh
           bash scripts/verify-adipometry-migration-full-chain.sh
           pnpm --filter @corrida/api exec prisma migrate deploy
+          # #559: read the existing canonical CI target before any following mutation.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "${ISSUE559_PR_NUMBER:-}" == 604 &&
+                "${GITHUB_HEAD_REF:-}" == diagnostics/issue-559-prisma-owner-ci ]]; then
+            node scripts/collect-issue-559-reference.mjs ||
+              echo "::warning title=Issue 559 reference unavailable::Read-only reference was not collected"
+          fi
           bash scripts/verify-adipometry-foundation.sh
           bash scripts/verify-adipometry-audit-remediation.sh
           bash scripts/verify-adipometry-persistence-boundaries.sh
@@ -426,6 +455,19 @@ jobs:
           git update-ref refs/ci-verification/head "$AUDIT_HEAD_SHA"
           git bundle create artifacts/audit-git-bundle/repository.bundle             refs/ci-verification/base refs/ci-verification/head
           printf '{"schemaVersion":1,"repository":"%s","baseRef":"%s","baseSha":"%s","headSha":"%s","runId":"%s"}\n'             "$GITHUB_REPOSITORY" "$AUDIT_BASE_REF" "$AUDIT_BASE_SHA" "$AUDIT_HEAD_SHA" "$GITHUB_RUN_ID"             > artifacts/audit-git-bundle/manifest.json
+      - name: Retain original issue-559 reference projections
+        if: ${{ always() && github.event_name == 'pull_request' && github.event.pull_request.number == 604 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'diagnostics/issue-559-prisma-owner-ci' && hashFiles('artifacts/issue-559-reference/manifest.json') != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue-559-reference-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            artifacts/issue-559-reference/catalog.json
+            artifacts/issue-559-reference/schema.sql
+            artifacts/issue-559-reference/migrations.json
+            artifacts/issue-559-reference/manifest.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Upload exact Git bundle for independent audit
         if: always() && github.event_name == 'pull_request'
         uses: actions/upload-artifact@v4
