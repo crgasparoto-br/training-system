@@ -17,8 +17,8 @@ service_identity=$(docker inspect --format '{{.Id}}|{{.Config.Image}}|{{.State.R
 port=$(docker port "$CI_POSTGRES_CONTAINER_ID" 5432/tcp | sed -nE 's/^0\.0\.0\.0:([0-9]+)$/\1/p')
 [[ $port =~ ^[0-9]{1,5}$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || exit 65
 
-migration=20261223000000_issue_559_empty_install_v1
-migration_sha=07516f87b8a11f09aa5cc3b265a57fd8373e221eba19090ef253722590577811
+migration=20261223002000_issue_559_empty_install_v2
+migration_sha=ab933c2613135c20f6f6c1393694867fa2f9ba686bc011aeea4364389344bcc8
 fixture="scripts/fixtures/issue-559/migrations/$migration/migration.sql"
 schema=apps/api/prisma/schema.prisma
 lock=apps/api/prisma/migrations/migration_lock.toml
@@ -100,7 +100,15 @@ migrate() {
 if ! migrate deploy >"$scratch/prisma-bootstrap.log" 2>&1; then
   code=$(sed -nE 's/^Error: (P[0-9]{4})[[:space:]]*$/\1/p' "$scratch/prisma-bootstrap.log" | head -1)
   state=$(sed -nE 's/^Database error code: ([0-9A-Z]{5})[[:space:]]*$/\1/p' "$scratch/prisma-bootstrap.log" | head -1)
-  printf 'issue559_candidate_bootstrap=failed prisma=%s sqlstate=%s\n' "${code:-unavailable}" "${state:-unavailable}"
+  static_guard=unavailable
+  if grep -Eq '^[[:space:]]*(ERROR:|Message:|Database error:)[[:space:]]*(ERROR:[[:space:]]*)?Issue 559: invalid Prisma ledger type pair[[:space:]]*$' "$scratch/prisma-bootstrap.log"; then
+    static_guard=ledger-type-pair
+  elif grep -Eq '^[[:space:]]*(ERROR:|Message:|Database error:)[[:space:]]*(ERROR:[[:space:]]*)?Issue 559: unexpected public catalog type[[:space:]]*$' "$scratch/prisma-bootstrap.log"; then
+    static_guard=extra-public-type
+  elif grep -Eq '^[[:space:]]*(ERROR:|Message:|Database error:)[[:space:]]*(ERROR:[[:space:]]*)?Issue 559: refusing non-fixture or non-empty lineage[[:space:]]*$' "$scratch/prisma-bootstrap.log"; then
+    static_guard=fixture-or-lineage
+  fi
+  printf 'issue559_candidate_bootstrap=failed prisma=%s sqlstate=%s static_guard=%s\n' "${code:-unavailable}" "${state:-unavailable}" "$static_guard"
   if failed_state=$(read_owner psql -X -qAt -v ON_ERROR_STOP=1 2>"$scratch/failed-state.err" <<'SQL'
 SELECT to_regclass('public._prisma_migrations') IS NOT NULL AS issue559_has_ledger \gset
 \if :issue559_has_ledger

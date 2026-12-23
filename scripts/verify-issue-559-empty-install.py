@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Read-only CI comparator with frozen authorized #559 reference fingerprints."""
 import collections, datetime, hashlib, json, re, sys, uuid
-MIGRATION='20261223000000_issue_559_empty_install_v1'
-MIGRATION_SHA='07516f87b8a11f09aa5cc3b265a57fd8373e221eba19090ef253722590577811'
+MIGRATION='20261223002000_issue_559_empty_install_v2'
+MIGRATION_SHA='ab933c2613135c20f6f6c1393694867fa2f9ba686bc011aeea4364389344bcc8'
 ROLE_UNIVERSE='b46e853b13482cbbc28a8287778b40ed790f3d3728064deac888ad179b8fdd97'
 SCHEMA_FINGERPRINT='53157c3923f59906525668fa640c3e21323fa1279bf0e07eb2475dd08ddb5756'
 FACETS={

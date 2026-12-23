@@ -1,11 +1,14 @@
--- #559 candidate v1: exact-cut generated prototype, isolated fixtures only.
+-- #559 candidate v1: exact-cut generated prototype (v2 catalog guard), isolated fixtures only.
 BEGIN;
 SET LOCAL standard_conforming_strings = on;
 SET LOCAL search_path = pg_catalog, public;
 SET LOCAL default_tablespace = '';
 SET LOCAL default_table_access_method = heap;
 DO $issue559_preflight$
-DECLARE p pg_catalog.pg_roles%ROWTYPE;
+DECLARE
+  p pg_catalog.pg_roles%ROWTYPE;
+  ledger_row_type oid;
+  ledger_array_type oid;
 BEGIN
   SELECT * INTO STRICT p FROM pg_catalog.pg_roles WHERE rolname = current_user;
   IF current_database() !~ '^i559_empty_[0-9a-f]{12}$'
@@ -20,14 +23,38 @@ BEGIN
      OR EXISTS (SELECT FROM pg_catalog.pg_extension WHERE extname <> 'plpgsql')
      OR EXISTS (SELECT FROM pg_catalog.pg_proc WHERE pronamespace='public'::regnamespace)
      OR EXISTS (SELECT FROM pg_catalog.pg_default_acl)
-     OR EXISTS (SELECT FROM pg_catalog.pg_type WHERE typnamespace='public'::regnamespace AND typrelid=0)
      OR EXISTS (SELECT FROM pg_catalog.pg_class WHERE relnamespace='public'::regnamespace
                   AND relname NOT IN ('_prisma_migrations','_prisma_migrations_pkey'))
      OR (SELECT count(*) FROM public._prisma_migrations) <> 1
      OR NOT EXISTS (SELECT FROM public._prisma_migrations
-                    WHERE migration_name='20261223000000_issue_559_empty_install_v1' AND
+                    WHERE migration_name='20261223002000_issue_559_empty_install_v2' AND
                     rolled_back_at IS NULL AND finished_at IS NULL AND applied_steps_count=0)
   THEN RAISE EXCEPTION 'Issue 559: refusing non-fixture or non-empty lineage'; END IF;
+
+  -- PostgreSQL creates both types itself when Prisma creates the ledger relation.
+  -- Bind both catalog OIDs reciprocally; no wildcard type-name or category allowlist.
+  SELECT row_t.oid, array_t.oid INTO ledger_row_type, ledger_array_type
+  FROM pg_catalog.pg_class ledger
+  JOIN pg_catalog.pg_type row_t
+    ON row_t.oid=ledger.reltype AND row_t.typrelid=ledger.oid
+   AND row_t.typnamespace=ledger.relnamespace AND row_t.typowner=ledger.relowner
+   AND row_t.typtype='c' AND row_t.typisdefined
+  JOIN pg_catalog.pg_type array_t
+    ON array_t.oid=row_t.typarray AND array_t.typelem=row_t.oid
+   AND array_t.typnamespace=row_t.typnamespace AND array_t.typowner=row_t.typowner
+   AND array_t.typrelid=0 AND array_t.typtype='b' AND array_t.typcategory='A'
+   AND array_t.typisdefined
+  WHERE ledger.relname='_prisma_migrations' AND ledger.relnamespace='public'::regnamespace
+    AND ledger.relowner=p.oid AND ledger.relkind='r' AND ledger.relpersistence='p';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Issue 559: invalid Prisma ledger type pair';
+  END IF;
+  IF EXISTS (
+    SELECT FROM pg_catalog.pg_type t
+    WHERE t.typnamespace='public'::regnamespace AND t.oid NOT IN (ledger_row_type, ledger_array_type)
+  ) THEN
+    RAISE EXCEPTION 'Issue 559: unexpected public catalog type';
+  END IF;
 END;
 $issue559_preflight$;
 
