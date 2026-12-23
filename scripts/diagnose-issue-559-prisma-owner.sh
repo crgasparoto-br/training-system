@@ -20,6 +20,12 @@ port=$(docker port "$CI_POSTGRES_CONTAINER_ID" 5432/tcp | sed -nE 's/^0\.0\.0\.0
 migration=20261223010000_issue_559_empty_install_v4
 migration_sha=b6a3e1ae1d81191a58c85589bdf11f41695d42059fae707f17fba32c028c8739
 fixture="scripts/fixtures/issue-559/migrations/$migration/migration.sql"
+upgrade_migration=20261223011000_issue_559_synthetic_upgrade
+upgrade_sha=16fd6afca3931ab0179d6cddd3e5bd0e1cfd93c8cd682980e2d9a05b0f432993
+rollback_migration=20261223012000_issue_559_synthetic_rollback
+rollback_sha=8f3390e430a411613b3ae89db36ec0ee3903a15d146a69c7c8fd6933bb6ad714
+upgrade_fixture="scripts/fixtures/issue-559/migrations/$upgrade_migration/migration.sql"
+rollback_fixture="scripts/fixtures/issue-559/migrations/$rollback_migration/migration.sql"
 schema=apps/api/prisma/schema.prisma
 lock=apps/api/prisma/migrations/migration_lock.toml
 frozen=9f19a957da2f4be0f6e72251837c27624c669614
@@ -27,10 +33,19 @@ git diff --quiet "$frozen" HEAD -- "$schema" "$lock" pnpm-lock.yaml apps/api/pac
 git diff --quiet HEAD -- "$schema" "$lock" "$fixture" pnpm-lock.yaml apps/api/package.json
 [[ -f "$fixture" && ! -L "$fixture" ]] || exit 65
 [[ "$(sha256sum "$fixture" | cut -d' ' -f1)" == "$migration_sha" ]] || exit 65
+for item in "$upgrade_fixture:$upgrade_sha" "$rollback_fixture:$rollback_sha"; do
+  f=${item%:*}; digest=${item##*:}
+  [[ -f "$f" && ! -L "$f" ]] && git show "HEAD:$f" | cmp -s - "$f" || exit 65
+  [[ "$(sha256sum "$f" | cut -d' ' -f1)" == "$digest" ]] || exit 65
+done
 for f in "$schema" "$lock"; do
   [[ -f "$f" && ! -L "$f" ]] && git show "$frozen:$f" | cmp -s - "$f" || exit 65
 done
 
+run_case() (
+set -e
+phase=$1
+[[ $phase == upgrade || $phase == rollback ]] || exit 64
 secret=$(openssl rand -hex 24)
 tag=$(openssl rand -hex 6)
 [[ $secret =~ ^[a-f0-9]{48}$ && $tag =~ ^[a-f0-9]{12}$ ]] || exit 65
@@ -57,10 +72,10 @@ cleanup() {
   remaining=$(admin -qAtc "SELECT NOT EXISTS(SELECT FROM pg_roles WHERE rolname='$owner') AND NOT EXISTS(SELECT FROM pg_database WHERE datname='$db');" 2>/dev/null) || cleanup_ok=false
   rm -rf -- "$scratch" || cleanup_ok=false
   if [[ $cleanup_ok == true && $remaining == t ]]; then
-    echo 'issue559_candidate_cleanup=role-and-database-absent'
+    printf 'issue559_candidate_cleanup=role-and-database-absent phase=%s\n' "$phase"
     exit "$original_rc"
   fi
-  echo 'issue559_candidate_cleanup=unverified'
+  printf 'issue559_candidate_cleanup=unverified phase=%s\n' "$phase"
   exit 71
 }
 trap cleanup EXIT
@@ -86,16 +101,63 @@ FROM pg_database d CROSS JOIN pg_roles r WHERE d.datname=current_database() AND 
 SQL
 )
 [[ $identity_ok == t ]] || exit 66
-printf 'issue559_candidate_fixture=ordinary-owner-empty-pg16 head=%s migration_sha256=%s\n' "$EXPECTED_COMMIT_SHA" "$migration_sha"
+if [[ $phase == rollback ]]; then
+  printf 'issue559_rollback_fixture=ordinary-owner-empty-pg16 head=%s migration_sha256=%s\n' "$EXPECTED_COMMIT_SHA" "$rollback_sha"
+else
+  printf 'issue559_candidate_fixture=ordinary-owner-empty-pg16 head=%s migration_sha256=%s\n' "$EXPECTED_COMMIT_SHA" "$migration_sha"
+fi
 
-mkdir -p "$scratch/prisma/migrations/$migration"
+mkdir -p "$scratch/prisma/migrations"
+staged_migration=$migration
+staged_fixture=$fixture
+if [[ $phase == rollback ]]; then
+  staged_migration=$rollback_migration
+  staged_fixture=$rollback_fixture
+fi
+mkdir -p "$scratch/prisma/migrations/$staged_migration"
 cp "$schema" "$scratch/prisma/schema.prisma"
 cp "$lock" "$scratch/prisma/migrations/migration_lock.toml"
-cp "$fixture" "$scratch/prisma/migrations/$migration/migration.sql"
+cp "$staged_fixture" "$scratch/prisma/migrations/$staged_migration/migration.sql"
 migrate() {
   DATABASE_URL="postgresql://$owner:$secret@127.0.0.1:$port/$db?schema=public" \
     pnpm --filter @corrida/api exec prisma migrate "$@" --schema "$scratch/prisma/schema.prisma"
 }
+ledger() {
+  read_owner psql -X -qAt -v ON_ERROR_STOP=1 <<'SQL'
+SELECT jsonb_build_object('id',id,'name',migration_name,'checksum',checksum,'started',started_at,
+  'finished',finished_at,'rolledBack',rolled_back_at,'steps',applied_steps_count,
+  'logsSha256',encode(sha256(convert_to(logs,'UTF8')),'hex'))
+FROM public._prisma_migrations ORDER BY migration_name COLLATE "C",id;
+SQL
+}
+if [[ $phase == rollback ]]; then
+  if migrate deploy >"$scratch/rollback.log" 2>&1; then
+    echo 'issue559_rollback=unexpected-success'; exit 72
+  fi
+  # Require the exact deliberate failure, not an unrelated error.
+  grep -Fq 'Issue 559: intentional synthetic failure' "$scratch/rollback.log" || {
+    echo 'issue559_rollback=unattributed-failure'; exit 72;
+  }
+  ledger >"$scratch/ledger-rollback.jsonl"
+  python3 scripts/verify-issue-559-synthetic-ledger.py rollback "$scratch/ledger-rollback.jsonl" "$rollback_migration" "$rollback_sha"
+  rollback_ok=$(read_owner psql -X -qAt -v ON_ERROR_STOP=1 2>"$scratch/rollback-state.err" <<'SQL'
+SELECT count(*)=1 AND bool_and(ledger.relowner=(SELECT oid FROM pg_roles WHERE rolname=current_user))
+FROM pg_class ledger JOIN pg_type row_t ON row_t.oid=ledger.reltype AND row_t.typrelid=ledger.oid
+JOIN pg_type array_t ON array_t.oid=row_t.typarray AND array_t.typelem=row_t.oid
+WHERE ledger.relnamespace='public'::regnamespace AND ledger.relname='_prisma_migrations'
+AND ledger.relkind='r' AND ledger.relpersistence='p' AND row_t.typnamespace=ledger.relnamespace
+AND array_t.typnamespace=ledger.relnamespace AND row_t.typowner=ledger.relowner AND array_t.typowner=ledger.relowner
+AND NOT EXISTS (SELECT FROM pg_class WHERE relnamespace=ledger.relnamespace AND relname NOT IN ('_prisma_migrations','_prisma_migrations_pkey'))
+AND NOT EXISTS (SELECT FROM pg_type WHERE typnamespace=ledger.relnamespace AND oid NOT IN(row_t.oid,array_t.oid))
+AND NOT EXISTS (SELECT FROM pg_proc WHERE pronamespace=ledger.relnamespace)
+AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspname NOT IN ('public','pg_catalog','pg_toast','information_schema'))
+AND NOT EXISTS (SELECT FROM pg_extension WHERE extname<>'plpgsql');
+SQL
+)
+  [[ $rollback_ok == t ]] || { echo 'issue559_rollback=partial-or-unverified'; exit 72; }
+  echo 'issue559_rollback=intentional-failure-one-real-unapplied-ledger-zero-partial-objects'
+  exit 0
+fi
 # Do not print raw Prisma logs containing internal SQL/URL or product nouns.
 if ! migrate deploy >"$scratch/prisma-bootstrap.log" 2>&1; then
   code=$(sed -nE 's/^Error: (P[0-9]{4})[[:space:]]*$/\1/p' "$scratch/prisma-bootstrap.log" | head -1)
@@ -131,13 +193,6 @@ SQL
 fi
 echo 'issue559_candidate_bootstrap=applied'
 migrate status >"$scratch/prisma-status.log" 2>&1 || exit 68
-ledger() {
-  read_owner psql -X -qAt -v ON_ERROR_STOP=1 <<'SQL'
-SELECT jsonb_build_object('id',id,'name',migration_name,'checksum',checksum,'started',started_at,
-  'finished',finished_at,'rolledBack',rolled_back_at,'steps',applied_steps_count)
-FROM public._prisma_migrations ORDER BY migration_name COLLATE "C",id;
-SQL
-}
 ledger >"$scratch/ledger-applied.jsonl"
 migrate deploy >"$scratch/prisma-noop.log" 2>&1 || exit 68
 ledger >"$scratch/ledger-noop.jsonl"
@@ -151,3 +206,32 @@ read_owner pg_dump --schema-only --no-password >"$scratch/schema.sql" 2>"$scratc
   echo 'issue559_candidate_capture=schema-unavailable'; exit 69;
 }
 python3 scripts/verify-issue-559-empty-install.py "$scratch/ledger-noop.jsonl" "$scratch/catalog.json" "$scratch/schema.sql" "$owner" "$db"
+
+# Existing strict reference match above remains a distinct prerequisite.
+mkdir -p "$scratch/prisma/migrations/$upgrade_migration"
+cp "$upgrade_fixture" "$scratch/prisma/migrations/$upgrade_migration/migration.sql"
+migrate deploy >"$scratch/prisma-upgrade.log" 2>&1 || { echo 'issue559_upgrade=deploy-failed'; exit 72; }
+ledger >"$scratch/ledger-upgraded.jsonl"
+python3 scripts/verify-issue-559-synthetic-ledger.py upgrade "$scratch/ledger-noop.jsonl" "$scratch/ledger-upgraded.jsonl" "$migration" "$migration_sha" "$upgrade_migration" "$upgrade_sha"
+migrate status >"$scratch/prisma-upgrade-status.log" 2>&1
+witness() {
+  read_owner psql -X -qAt -v ON_ERROR_STOP=1 -c "SELECT count(*)=1 AND bool_and(id=1) FROM public.issue559_upgrade_witness;" 2>"$scratch/witness.err"
+}
+[[ "$(witness)" == t ]] || exit 72
+migrate deploy >"$scratch/prisma-upgrade-noop.log" 2>&1 || exit 72
+ledger >"$scratch/ledger-upgrade-noop.jsonl"
+cmp -s "$scratch/ledger-upgraded.jsonl" "$scratch/ledger-upgrade-noop.jsonl" || exit 72
+[[ "$(witness)" == t ]] || exit 72
+migrate status >"$scratch/prisma-upgrade-final-status.log" 2>&1
+echo 'issue559_upgrade=prior-ledger-identical-next-ledger-applied-witness-noop'
+)
+set +e
+run_case upgrade
+upgrade_rc=$?
+# Never continue if the first tagged fixture could not be proven removed.
+[[ $upgrade_rc != 71 ]] || exit 71
+run_case rollback
+rollback_rc=$?
+set -e
+[[ $rollback_rc == 0 ]] || exit "$rollback_rc"
+exit "$upgrade_rc"
