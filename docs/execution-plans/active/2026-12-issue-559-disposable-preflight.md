@@ -1,0 +1,59 @@
+# Plano: #559 — preflight C0 em CI descartável (diagnóstico somente)
+
+## Objetivo
+
+Obter prova autêntica e estritamente diagnóstica de provisionamento isolado e inspeção somente leitura antes de qualquer inicialização do ledger do Prisma. Não instalar o bootstrap de produto. O contexto é a issue [#559](https://github.com/crgasparoto-br/training-system/issues/559).
+
+## Contexto
+
+- Corte prospectivo congelado: `9f19a957da2f4be0f6e72251837c27624c669614`. O diagnóstico separado [#604](https://github.com/crgasparoto-br/training-system/pull/604) e todas as rejeições, resultados, fontes e evidências históricas permanecem imutáveis.
+- Autorização do proprietário restrita a bancos novos vazios e somente ao workflow diagnóstico #559 e uma coleta, registrada em [registro delegado da decisão](https://github.com/crgasparoto-br/training-system/issues/559#issuecomment-8007368918). Uma execução manual na main protegida, tentativa 1; falha terminal não autoriza repetir. Sem declaração de assinatura do proprietário.
+- Na base congelada, `.github/workflows/validate-pr.yml` L246–269 usa serviço postgres compartilhado com porta 5432 publicada e checkout HEAD; L292–339 executa scripts de candidato. A #604 tem diagnóstico nonblocking e referência privilegiada pós-deploy histórico. Não é produtor C0 independente. Os workflows de deploy/diagnóstico de produção usam segredos/serviços reais e nunca são alternativas.
+- A [documentação oficial](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch) exige arquivo de workflow_dispatch no branch default; instalar por PR regular, com `Validate repository` e revisão independente, sem promoção geral develop→main. Os rulesets [main](https://github.com/crgasparoto-br/training-system/rules/18498584) e [develop](https://github.com/crgasparoto-br/training-system/rules/24822011) permanecem intactos.
+- Identidade Docker oficial, consultada pelo Registry v2 `library/postgres`: index Linux multi-arch `sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93` (digest pull do CI diagnóstico #604, job 158860813896 L88), filho Linux/amd64 `sha256:a21b89cba8b1d2fde2c32d6bf5b50d540ab370ac05e93dfc63ad36a8893341ae`, config ID `sha256:f67ed0fd71923a18e1e67a6a1a3592056b3b85616fdff9c8dc17ef2ea0ebc729`. Os bytes do manifest index e filho tiveram SHA256 recalculado. Pull do filho e compare .Id ao config; não use tag flutuante. A guarda histórica de #604 esperava e7642… em Docker inspect .Image, mas logs não registram o valor retornado e o registro não permite determinar a discrepância; não reclassificar nem transferir a evidência histórica. C0 é uma prova nova distinta.
+- Actions oficiais fixadas por commit da tag: checkout v4.3.1 `34e114876b0b11c390a56381ad16ebd13914f8d5`, upload-artifact v4.6.2 `ea165f8d65b6e75b540449e92b4886f43607fa02`. Nenhum outro workflow é alterado.
+
+## Fora de escopo
+
+Prisma, SQL candidato de produto, instalação/upgrade/rollback de produto, bases existentes, produção, H406/Render, permissões clínicas, dados pessoais, segredos existentes/novos, mudança de required check, branch protection, workflow existente, schema/migration/entrypoint histórico, ativação da baseline de revisão. C0 nunca autoriza migração nem certificação/merge/homologação.
+
+## Arquivos e módulos principais
+
+- `.github/workflows/issue-559-disposable-preflight.yml` exclusivamente workflow_dispatch main protegido.
+- `scripts/ci/issue-559-disposable-preflight.mjs` controlador confiável e artefato C0.
+- `scripts/ci/issue-559-disposable-catalog.mjs` consultas estáticas pg_catalog e validação.
+- `scripts/ci/issue-559-disposable-preflight.test.mjs` controles locais sintéticos.
+- Este plano. Apenas esses cinco caminhos.
+
+## Regras e restrições
+
+- Nenhuma alteração de acesso de negócio. contractId, screenKey, blockKey e dataScope preservados.
+- Job separado github-hosted Linux/X64, sem serviços compartilhados, sem checkout de PR/candidato, sem pnpm ou instalação de dependências, sem secrets/provedor. Checkout exato de commit do produtor no main protegido; token de leitura não persistido e nunca repassado à container. O controlador recusa ref, tentativa, contexto, imagens ou ambiente divergentes. Nenhum caminho aceita DATABASE_URL/MIGRATION_DATABASE_URL.
+- Contêiner PostgreSQL descartável exclusivamente network none, sem porta publicada; observador psql em namespace exato do PG, sem Docker socket/host mount/mode privileged e com uid 70, capabilities drop, read-only root e data tmpfs. Docker daemon/host de job GH confiável é fronteira explícita, não prometer isolamento contra root/daemon comprometido. A guarda mede netns e containers, não depende só de booleans de entrada.
+- Role e dois DBs tagged descartáveis criados de template0 na execução, senha randômica privada, nenhum grant legado ou dados clínicos. Admin só no container PG e broker confiável; sidecar usa ordinary owner via stdin protegido. SELECT read-only de metadados e hashes dos catálogos com comparação ao controle pristine (normaliza apenas propriedades físicas/identidade explícita), pg_dump schema-only normaliza randômico marcador restrict/unrestrict; não exporta schema/dump/raw logs. Estatísticas e valores de dados e colunas de credenciais são excluídos. Não alegar completude além dos catálogos comparados. Censo desconhecido ou parcialmente inacessível falha. Duas transações read-only distintas e mesmo session PID por psql TCP loopback; sem migration ledger. Lease único 120 s no controlador, sem ativar.
+- Negativos reais em ambiente sintético: ausência de credencial admin rejeita login TCP; sessão concorrente é observada e bloqueia; terceiro container na mesma netns rejeita; catálogo não vazio por tabela testemunha exclusiva do DB descartável rejeita. Nenhuma porta/URL externa e nenhum objeto real. Mock rejeita ref externa, image pin mismatch, drift ACL/census, symlinks/julgamento de isolamento, origem não autorizada, sessão/cleanup, etc. Controles simulados não equivalem a efetivos.
+- Cleanup por IDs e labels exatos próprios, sem docker prune/drop amplo. Falha/cleanup incompleto/inconclusivo => exit não-zero, sem continue-on-error, não repetir automaticamente. Não adicionar required check.
+- Artefato sanitizado de seis arquivos: manifest.json com signedBody/código SHA e hashes/bytes das partes; inspection.json; negative-controls.json; cleanup.json; transcript.sig; signing-public.pem. A assinatura Ed25519 efêmera cobre bytes canônicos JSON.stringify(signedBody)+LF, vincula hashes dos três JSON. Chave pública e assinatura têm hashes próprios no manifesto. Origem confiável é workflow e artifact observado no GitHub, não assinatura humana nem autorização. Repositório público: somente metadados de fixture sintética e hashes/contagens, nunca raw SQL, logs, dumps, ZIP privado, payloads, senha, URI de conexão ou dados de negócio; sem compartilhamento externo além de custódia de CI aprovada.
+
+## Passos de implementação
+
+- [x] Preparar controlador, consultas fixas, workflow e testes locais.
+- [ ] Revisar segurança/escopo dos cinco caminhos, conferir pin oficial, validação aplicável e revisão independente do produtor.
+- [ ] Instalação por PR normal no branch main protegido; não mudar Validate repository.
+- [ ] Uma execução manual após integração comprovada e validação do workflow SHA.
+- [ ] Conferir fonte GitHub, hashes de artefato, marcadores de isolamento/read-only, negativos distintos, cleanup e parecer independente. C0 não substitui candidatura operacional.
+
+## Critérios de aceite
+
+- [ ] Testes locais e `pnpm validate` do produtor; houver impedimento local, registrar exatamente, manter CI remoto obrigatório e contrato nativo.
+- [ ] H do workflow integrado e confiável, tentativa 1, três digests de imagem e plataforma registrados, escopo único C0.
+- [ ] Provas reais de isolamento, snapshot owner-only, igualdade de censo/DDL normalizado, zero ledger, negativos e noção de cleanup, resultado não-zero nas falhas.
+- [ ] Custódia dos bytes exatos e revisão independente de C0. Não transferir para H406 ou #604.
+
+## Validação manual
+
+No commit integrado e revisado, iniciar somente uma vez workflow_dispatch na main protegida. Verificar produtores, imagens, evidência e logs sanitizados; se falhar, investigar a causa sem reexecução automática. Não usar workflow produção. No candidato local somente testes Node puros/mock; nenhum Docker/PG real foi executado.
+
+## Decisões e pendências
+
+C0 é apenas infra/provisionamento/coleta com psql. Runner Prisma dedicado, autoridade operacional, incorporação da baseline, equivalência de esquema completa do produto, evolução real, reversão de upgrade, privilégios e homologação exigem candidatura separada com autorizações/revisões aplicáveis. Não considerar C0 prova de execução Prisma ou aceite da #559.
