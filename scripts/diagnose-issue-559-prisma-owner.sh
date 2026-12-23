@@ -1,140 +1,145 @@
 #!/usr/bin/env bash
-# Issue 559: diagnostics in one disposable GitHub-hosted service only.
+# #559: PostgreSQL diagnostic only. Never invoke this against a product endpoint.
 set +x
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
    ${GITHUB_EVENT_NAME:-} == pull_request &&
+   ${GITHUB_REPOSITORY:-} == crgasparoto-br/training-system &&
+   ${GITHUB_REF:-} == refs/pull/604/merge &&
+   ${GITHUB_BASE_REF:-} == develop &&
    ${GITHUB_HEAD_REF:-} == diagnostics/issue-559-prisma-owner-ci ]] || exit 64
 [[ ${CI_POSTGRES_CONTAINER_ID:-} =~ ^[a-f0-9]{64}$ &&
    ${EXPECTED_COMMIT_SHA:-} =~ ^[a-f0-9]{40}$ ]] || exit 64
 [[ "$(git rev-parse HEAD)" == "$EXPECTED_COMMIT_SHA" ]] || exit 65
-service_identity=$(docker inspect --format '{{.Id}}|{{.Config.Image}}|{{.State.Running}}' "$CI_POSTGRES_CONTAINER_ID")
-[[ $service_identity == "$CI_POSTGRES_CONTAINER_ID|postgres:16-alpine|true" ]] || exit 65
+
+service_identity=$(docker inspect --format '{{.Id}}|{{.Config.Image}}|{{.State.Running}}|{{.Image}}' "$CI_POSTGRES_CONTAINER_ID")
+[[ $service_identity == "$CI_POSTGRES_CONTAINER_ID|postgres:16-alpine|true|sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93" ]] || exit 65
 port=$(docker port "$CI_POSTGRES_CONTAINER_ID" 5432/tcp | sed -nE 's/^0\.0\.0\.0:([0-9]+)$/\1/p')
 [[ $port =~ ^[0-9]{1,5}$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || exit 65
+
+migration=20261223000000_issue_559_empty_install_v1
+migration_sha=07516f87b8a11f09aa5cc3b265a57fd8373e221eba19090ef253722590577811
+fixture="scripts/fixtures/issue-559/migrations/$migration/migration.sql"
+schema=apps/api/prisma/schema.prisma
+lock=apps/api/prisma/migrations/migration_lock.toml
+frozen=9f19a957da2f4be0f6e72251837c27624c669614
+git diff --quiet "$frozen" HEAD -- "$schema" "$lock" pnpm-lock.yaml apps/api/package.json apps/api/prisma/migrations
+git diff --quiet HEAD -- "$schema" "$lock" "$fixture" pnpm-lock.yaml apps/api/package.json
+[[ -f "$fixture" && ! -L "$fixture" ]] || exit 65
+[[ "$(sha256sum "$fixture" | cut -d' ' -f1)" == "$migration_sha" ]] || exit 65
+for f in "$schema" "$lock"; do
+  [[ -f "$f" && ! -L "$f" ]] && git show "$frozen:$f" | cmp -s - "$f" || exit 65
+done
 
 secret=$(openssl rand -hex 24)
 tag=$(openssl rand -hex 6)
 [[ $secret =~ ^[a-f0-9]{48}$ && $tag =~ ^[a-f0-9]{12}$ ]] || exit 65
 owner="i559_owner_$tag"
-db="i559_fixture_$tag"
+db="i559_empty_$tag"
 umask 077
 scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
 admin() {
   docker exec -i "$CI_POSTGRES_CONTAINER_ID" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres "$@"
 }
-as_owner() {
-  docker exec -i -e "PGPASSWORD=$secret" "$CI_POSTGRES_CONTAINER_ID" psql \
-    -X -h 127.0.0.1 -v ON_ERROR_STOP=1 -U "$owner" -d "$db" "$@"
+read_owner() {
+  PGPASSWORD="$secret" docker exec -i -e PGPASSWORD -e 'PGOPTIONS=-c default_transaction_read_only=on' "$CI_POSTGRES_CONTAINER_ID" "$@" \
+    -h 127.0.0.1 -U "$owner" -d "$db"
 }
-db_created=false
-role_created=false
+pre_provision=$(admin -qAtc "SELECT NOT EXISTS(SELECT FROM pg_roles WHERE rolname='$owner') AND NOT EXISTS(SELECT FROM pg_database WHERE datname='$db');" 2>"$scratch/provision.err")
+[[ $pre_provision == t ]] || { rm -rf -- "$scratch"; exit 66; }
 cleanup() {
-  if $db_created; then admin -qc "DROP DATABASE IF EXISTS $db WITH (FORCE);" >/dev/null 2>&1 || true; fi
-  if $role_created; then admin -qc "DROP ROLE IF EXISTS $owner;" >/dev/null 2>&1 || true; fi
-  rm -rf -- "$scratch"
+  local original_rc=$? cleanup_ok=true remaining=""
+  trap - EXIT
+  set +e
+  admin -qc "DROP DATABASE IF EXISTS $db WITH (FORCE);" >/dev/null 2>&1 || cleanup_ok=false
+  admin -qc "DROP ROLE IF EXISTS $owner;" >/dev/null 2>&1 || cleanup_ok=false
+  remaining=$(admin -qAtc "SELECT NOT EXISTS(SELECT FROM pg_roles WHERE rolname='$owner') AND NOT EXISTS(SELECT FROM pg_database WHERE datname='$db');" 2>/dev/null) || cleanup_ok=false
+  rm -rf -- "$scratch" || cleanup_ok=false
+  if [[ $cleanup_ok == true && $remaining == t ]]; then
+    echo 'issue559_candidate_cleanup=role-and-database-absent'
+    exit "$original_rc"
+  fi
+  echo 'issue559_candidate_cleanup=unverified'
+  exit 71
 }
 trap cleanup EXIT
-# DDL here creates the isolated fixture, not the migration objects. Do not echo it.
 printf "CREATE ROLE %s LOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '%s';\n" "$owner" "$secret" |
   admin -q >/dev/null 2>&1
-role_created=true
 admin -qc "CREATE DATABASE $db OWNER $owner TEMPLATE template0;" >/dev/null 2>&1
-db_created=true
-facts=$(as_owner -Atc "
-SELECT (current_user=session_user)::text || '|' || current_setting('server_version_num')
-  || '|' || rol.rolsuper::text || '|' || rol.rolbypassrls::text
-  || '|' || (pg_get_userbyid(db.datdba)=current_user)::text
-  || '|' || (to_regclass('public._prisma_migrations') IS NULL)::text
-  || '|' || (NOT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname='public'))::text
-FROM pg_roles rol JOIN pg_database db ON db.datname=current_database()
-WHERE rol.rolname=current_user;" 2>"$scratch/fixture.err")
-[[ $facts =~ ^true\|16[0-9]{4}\|false\|false\|true\|true\|true$ ]] || exit 66
-printf 'validator_fixture=validated\n'
-
-# Distinguish target-function ACL during CREATE validation, not callee ACL
-# at invocation. No user migration, Prisma, role elevation or validator setting change.
-probe_rc=0
-as_owner -qAt -v VERBOSITY=sqlstate >"$scratch/probe.out" 2>"$scratch/probe.err" <<'SQL' || probe_rc=$?
-BEGIN;
-CREATE SCHEMA issue559_fixture;
-CREATE FUNCTION issue559_fixture.dummy_target(integer DEFAULT 1)
-RETURNS TABLE(n integer) LANGUAGE plpgsql AS $fn$
-BEGIN RETURN QUERY SELECT $1; END;
-$fn$;
-SELECT current_setting('check_function_bodies') = 'on'
-       AND current_user = session_user AND current_user = pg_get_userbyid(p.proowner)
-       AND NOT p.prosecdef AND has_function_privilege(current_user,p.oid,'EXECUTE')
-       AS fixture_ok
-FROM pg_proc p WHERE p.oid = 'issue559_fixture.dummy_target(integer)'::regprocedure \gset
-\if :fixture_ok
-\else
-  SELECT 1 / 0;
-\endif
-CREATE OR REPLACE FUNCTION issue559_fixture.dummy_target(integer DEFAULT 1)
-RETURNS TABLE(n integer) LANGUAGE plpgsql AS $fn$
-BEGIN RETURN QUERY SELECT $1 + 1; END;
-$fn$;
-\set positive_state :SQLSTATE
-COMMIT;
-\echo positive_definition_sqlstate :positive_state
-
-BEGIN;
-REVOKE EXECUTE ON FUNCTION issue559_fixture.dummy_target(integer) FROM PUBLIC, CURRENT_USER;
-COMMIT;
-
-BEGIN READ ONLY;
-SELECT p.oid::text AS prior_oid, p.proacl::text AS prior_acl, p.prosrc AS prior_src,
-       current_setting('check_function_bodies') = 'on'
-       AND current_user = session_user AND current_user = pg_get_userbyid(p.proowner)
-       AND NOT p.prosecdef AND NOT has_function_privilege(current_user,p.oid,'EXECUTE')
-       AND NOT EXISTS (
-         SELECT FROM aclexplode(coalesce(p.proacl, acldefault('f',p.proowner))) a
-         WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE'
-       ) AS fixture_ok
-FROM pg_proc p WHERE p.oid = 'issue559_fixture.dummy_target(integer)'::regprocedure \gset
-\if :fixture_ok
-\else
-  SELECT 1 / 0;
-\endif
-COMMIT;
-
-BEGIN;
-\set ON_ERROR_STOP off
-CREATE OR REPLACE FUNCTION issue559_fixture.dummy_target(integer DEFAULT 1)
-RETURNS TABLE(n integer) LANGUAGE plpgsql AS $fn$
-BEGIN RETURN QUERY SELECT $1 + 2; END;
-$fn$;
-\set negative_state :SQLSTATE
-\set ON_ERROR_STOP on
-ROLLBACK;
-\echo revoked_definition_sqlstate :negative_state
-
-BEGIN READ ONLY;
-SELECT p.oid::text = :'prior_oid' AND p.proacl::text = :'prior_acl' AND p.prosrc = :'prior_src'
-       AND current_user = session_user AND current_user = pg_get_userbyid(p.proowner)
-       AND NOT p.prosecdef AND NOT has_function_privilege(current_user,p.oid,'EXECUTE')
-       AND NOT EXISTS (
-         SELECT FROM aclexplode(coalesce(p.proacl, acldefault('f',p.proowner))) a
-         WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE'
-       ) AS fixture_unchanged
-FROM pg_proc p WHERE p.oid = 'issue559_fixture.dummy_target(integer)'::regprocedure \gset
-COMMIT;
-\echo revoked_target_unchanged :fixture_unchanged
+identity_ok=$(read_owner psql -X -qAt -v ON_ERROR_STOP=1 2>"$scratch/preflight.err" <<'SQL'
+SELECT (current_setting('server_version_num')='160016'
+  AND current_setting('transaction_read_only')='on'
+  AND current_setting('check_function_bodies')='on'
+  AND current_setting('row_security')='on'
+  AND current_user=session_user AND d.datdba=r.oid
+  AND NOT (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication)
+  AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=r.oid)
+  AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE datid=d.oid AND pid<>pg_backend_pid())
+  AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspname NOT IN ('public','pg_catalog','pg_toast','information_schema'))
+  AND NOT EXISTS (SELECT FROM pg_extension WHERE extname<>'plpgsql')
+  AND NOT EXISTS (SELECT FROM pg_default_acl)
+  AND NOT EXISTS (SELECT FROM pg_class WHERE relnamespace='public'::regnamespace)
+  AND NOT EXISTS (SELECT FROM pg_type WHERE typnamespace='public'::regnamespace)
+  AND NOT EXISTS (SELECT FROM pg_proc WHERE pronamespace='public'::regnamespace))
+FROM pg_database d CROSS JOIN pg_roles r WHERE d.datname=current_database() AND r.rolname=current_user;
 SQL
+)
+[[ $identity_ok == t ]] || exit 66
+printf 'issue559_candidate_fixture=ordinary-owner-empty-pg16 head=%s migration_sha256=%s\n' "$EXPECTED_COMMIT_SHA" "$migration_sha"
 
-# Do not relay psql stderr, query text, passwords or malformed fixture output.
-mapfile -t result < "$scratch/probe.out"
-if (( probe_rc != 0 || ${#result[@]} != 3 )); then
-  printf 'validator_probe=unavailable\n'
+mkdir -p "$scratch/prisma/migrations/$migration"
+cp "$schema" "$scratch/prisma/schema.prisma"
+cp "$lock" "$scratch/prisma/migrations/migration_lock.toml"
+cp "$fixture" "$scratch/prisma/migrations/$migration/migration.sql"
+migrate() {
+  DATABASE_URL="postgresql://$owner:$secret@127.0.0.1:$port/$db?schema=public" \
+    pnpm --filter @corrida/api exec prisma migrate "$@" --schema "$scratch/prisma/schema.prisma"
+}
+# Do not print raw Prisma logs containing internal SQL/URL or product nouns.
+if ! migrate deploy >"$scratch/prisma-bootstrap.log" 2>&1; then
+  code=$(sed -nE 's/^Error: (P[0-9]{4})[[:space:]]*$/\1/p' "$scratch/prisma-bootstrap.log" | head -1)
+  state=$(sed -nE 's/^Database error code: ([0-9A-Z]{5})[[:space:]]*$/\1/p' "$scratch/prisma-bootstrap.log" | head -1)
+  printf 'issue559_candidate_bootstrap=failed prisma=%s sqlstate=%s\n' "${code:-unavailable}" "${state:-unavailable}"
+  if failed_state=$(read_owner psql -X -qAt -v ON_ERROR_STOP=1 2>"$scratch/failed-state.err" <<'SQL'
+SELECT to_regclass('public._prisma_migrations') IS NOT NULL AS issue559_has_ledger \gset
+\if :issue559_has_ledger
+SELECT 'ledger=' || count(*) || ',failed=' ||
+       count(*) FILTER (WHERE finished_at IS NULL AND rolled_back_at IS NULL)
+FROM public._prisma_migrations;
+\else
+SELECT 'ledger=absent';
+\endif
+SELECT 'app-relations=' || count(*)
+FROM pg_class WHERE relnamespace='public'::regnamespace
+  AND relkind IN ('r','p','v','m') AND relname<>'_prisma_migrations';
+SQL
+  ); then
+    printf '%s\n' "$failed_state" |
+      grep -E '^(ledger=(absent|[0-9]+,failed=[0-9]+)|app-relations=[0-9]+)$' |
+      sed 's/^/issue559_candidate_failure_state /' || true
+  fi
   exit 67
 fi
-[[ ${result[0]} == 'positive_definition_sqlstate 00000' &&
-   ${result[1]} =~ ^revoked_definition_sqlstate\ ([0-9A-Z]{5})$ &&
-   ${result[2]} =~ ^revoked_target_unchanged\ ([tf])$ ]] || {
-  printf 'validator_probe=unavailable\n'
-  exit 67
+echo 'issue559_candidate_bootstrap=applied'
+migrate status >"$scratch/prisma-status.log" 2>&1 || exit 68
+ledger() {
+  read_owner psql -X -qAt -v ON_ERROR_STOP=1 <<'SQL'
+SELECT jsonb_build_object('id',id,'name',migration_name,'checksum',checksum,'started',started_at,
+  'finished',finished_at,'rolledBack',rolled_back_at,'steps',applied_steps_count)
+FROM public._prisma_migrations ORDER BY migration_name COLLATE "C",id;
+SQL
 }
-printf '%s\n' "${result[@]}"
-[[ ${result[1]} == 'revoked_definition_sqlstate 42501' &&
-   ${result[2]} == 'revoked_target_unchanged t' ]]
+ledger >"$scratch/ledger-applied.jsonl"
+migrate deploy >"$scratch/prisma-noop.log" 2>&1 || exit 68
+ledger >"$scratch/ledger-noop.jsonl"
+cmp -s "$scratch/ledger-applied.jsonl" "$scratch/ledger-noop.jsonl" || exit 68
+migrate status >"$scratch/prisma-final-status.log" 2>&1 || exit 68
+printf 'issue559_candidate_status=up-to-date-and-noop-ledger-identical\n'
+read_owner psql -X -qAt -v ON_ERROR_STOP=1 < scripts/collect-issue-559-reference.sql >"$scratch/catalog.json" 2>"$scratch/catalog.err" || {
+  echo 'issue559_candidate_capture=catalog-unavailable'; exit 69;
+}
+read_owner pg_dump --schema-only --no-password >"$scratch/schema.sql" 2>"$scratch/schema.err" || {
+  echo 'issue559_candidate_capture=schema-unavailable'; exit 69;
+}
+python3 scripts/verify-issue-559-empty-install.py "$scratch/ledger-noop.jsonl" "$scratch/catalog.json" "$scratch/schema.sql" "$owner" "$db"

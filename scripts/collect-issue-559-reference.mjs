@@ -10,11 +10,14 @@ const branch = 'diagnostics/issue-559-prisma-owner-ci';
 const schema = 'apps/api/prisma/schema.prisma';
 const migrations = 'apps/api/prisma/migrations';
 const output = 'artifacts/issue-559-reference';
+const frozenRoleUniverse = 'b46e853b13482cbbc28a8287778b40ed790f3d3728064deac888ad179b8fdd97';
 const sha40 = /^[0-9a-f]{40}$/;
 const sha64 = /^[0-9a-f]{64}$/;
 const digest = b => createHash('sha256').update(b).digest('hex');
 const need = (ok, label) => { if (!ok) throw Error(label); };
 const json = x => JSON.stringify(x, null, 2) + '\n';
+const canonical = x => Array.isArray(x) ? x.map(canonical) :
+  x && typeof x === 'object' ? Object.fromEntries(Object.keys(x).sort().map(k => [k,canonical(x[k])])) : x;
 
 function command(bin, args, label, input) {
   const r = spawnSync(bin, args, { input, timeout: 120000, maxBuffer: 24 * 1024 * 1024 });
@@ -50,6 +53,16 @@ export function verifyLedger(catalog, inventory) {
       Number.isFinite(Date.parse(x.finishedAt)) &&
       Date.parse(x.finishedAt) >= Date.parse(x.startedAt), 'ledger-entry');
   }
+  need(digest(JSON.stringify(canonical({roles:catalog.roles,memberships:catalog.memberships}))) === frozenRoleUniverse,
+    'reference-role-universe-residual-or-drift');
+  need(Array.isArray(catalog.appTableCountRlsActive) && catalog.appTableCountRlsActive.length === 0,
+    'reference-count-visibility');
+  const tables = catalog.relationAcl?.filter(r => ['r','p'].includes(r.kind) &&
+    !(r.schema === 'public' && r.name === '_prisma_migrations')).map(r => r.schema + '.' + r.name).sort();
+  const census = catalog.appTableRowCounts;
+  need(tables?.length === 137 && new Set(tables).size === 137 && census &&
+    JSON.stringify(Object.keys(census).sort()) === JSON.stringify(tables) &&
+    Object.values(census).every(x => Number.isSafeInteger(x) && x >= 0), 'reference-row-count-shape');
   const expected = new Set(['GUEDES_ADULT', 'GUEDES_1991_ADULT_YOUNG', 'SLAUGHTER']);
   need(Array.isArray(catalog.sourceGlobalProtocols) && catalog.sourceGlobalProtocols.length === expected.size &&
     catalog.sourceGlobalProtocols.every(x => expected.delete(x.code) && x.version === 1 &&
@@ -118,7 +131,7 @@ function main(e) {
       querySha256: digest(sql),
     },
     payload: Object.fromEntries(Object.entries(payload).map(([n,b])=>[n,{sha256:digest(b),size:b.length}])),
-    limits: ['reference-only','no ordinary-owner result','no H406','only three source protocol records'],
+    limits: ['reference-only','no ordinary-owner result','no H406','only three source protocol records plus exact app table row counts'],
   };
   need(e.RUNNER_TEMP && path.isAbsolute(e.RUNNER_TEMP), 'runner-temp');
   const temp = fs.mkdtempSync(path.join(e.RUNNER_TEMP,'issue-559-reference-'));

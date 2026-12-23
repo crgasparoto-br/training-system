@@ -1,4 +1,13 @@
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+-- Build only COUNT(*) projections with quoted names from the same read-only snapshot.
+SELECT string_agg(format('SELECT %L AS table_key, count(*)::bigint AS n FROM ONLY %I.%I',
+       n.nspname || '.' || c.relname, n.nspname, c.relname), ' UNION ALL '
+       ORDER BY n.nspname COLLATE "C", c.relname COLLATE "C") AS issue559_count_select
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+  AND c.relkind IN ('r','p')
+  AND NOT (n.nspname='public' AND c.relname='_prisma_migrations')
+\gset
 SELECT jsonb_build_object(
   'identity', (SELECT jsonb_build_object('database', current_database(), 'session', session_user,
     'current', current_user, 'serverVersion', current_setting('server_version_num')::int,
@@ -43,6 +52,11 @@ SELECT jsonb_build_object(
     WHERE NOT t.tgisinternal AND n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'),
   'extensions', (SELECT jsonb_agg(jsonb_build_object('name', e.extname, 'version', e.extversion, 'schema', n.nspname)
     ORDER BY e.extname COLLATE "C") FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace),
+  'appTableCountRlsActive', (SELECT coalesce(jsonb_agg(n.nspname||'.'||c.relname ORDER BY n.nspname COLLATE "C",
+    c.relname COLLATE "C"),'[]'::jsonb) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema' AND c.relkind IN ('r','p')
+      AND NOT (n.nspname='public' AND c.relname='_prisma_migrations') AND row_security_active(c.oid)),
+  'appTableRowCounts', (SELECT jsonb_object_agg(table_key,n) FROM (:issue559_count_select) AS fixture_counts),
   'sourceGlobalProtocols', (SELECT jsonb_agg(jsonb_build_object('id', id, 'code', code, 'version', version, 'name', name,
     'status', status, 'definition', "definitionSnapshot", 'reference', reference,
     'hasApproval', ("approvedAt" IS NOT NULL OR "approvedByUserId" IS NOT NULL)) ORDER BY code COLLATE "C",version)
