@@ -1,0 +1,62 @@
+name: Issue 559 disposable preflight (diagnostic only)
+on:
+  workflow_run:
+    workflows: [Validate PR]
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+concurrency:
+  group: issue-559-disposable-preflight
+  cancel-in-progress: false
+jobs:
+  isolated-preflight:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.run_attempt == 1 && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_sha == github.sha && github.run_number == 1 && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Reject non-authorized producer before checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = crgasparoto-br/training-system
+          test "$GITHUB_EVENT_NAME" = workflow_run
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_REF_PROTECTED" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS/$RUNNER_ARCH" = Linux/X64
+          test "$GITHUB_SHA" = "$GITHUB_WORKFLOW_SHA"
+          test "$GITHUB_WORKFLOW_REF" = 'crgasparoto-br/training-system/.github/workflows/issue-559-disposable-preflight.yml@refs/heads/main'
+          test "$GITHUB_RUN_ATTEMPT" = 1
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify trusted producer and pure controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node --test scripts/ci/issue-559-disposable-preflight.test.mjs
+      - name: Disposable PG and psql metadata proof (no Prisma)
+        id: preflight
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/ci/issue-559-disposable-preflight.mjs
+      - name: Upload redacted diagnostic evidence
+        if: always() && steps.preflight.outputs.artifact_complete == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: issue-559-c0-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            artifacts/issue-559-c0/manifest.json
+            artifacts/issue-559-c0/inspection.json
+            artifacts/issue-559-c0/negative-controls.json
+            artifacts/issue-559-c0/cleanup.json
+            artifacts/issue-559-c0/transcript.sig
+            artifacts/issue-559-c0/signing-public.pem
+          if-no-files-found: error
+          retention-days: 30
