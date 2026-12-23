@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Read-only CI comparator with frozen authorized #559 reference fingerprints."""
-import collections, datetime, hashlib, json, re, sys, uuid
+import datetime, json, re, sys, uuid
+from pathlib import Path
+
+from issue_559_schema_diagnostics import SCHEMA_FINGERPRINT, fingerprint, need, schema_diagnostic, schema_projection
 MIGRATION='20261223002000_issue_559_empty_install_v2'
 MIGRATION_SHA='ab933c2613135c20f6f6c1393694867fa2f9ba686bc011aeea4364389344bcc8'
 ROLE_UNIVERSE='b46e853b13482cbbc28a8287778b40ed790f3d3728064deac888ad179b8fdd97'
-SCHEMA_FINGERPRINT='53157c3923f59906525668fa640c3e21323fa1279bf0e07eb2475dd08ddb5756'
 FACETS={
   "relationAcl": "b1717c0b1ab2c0dc648380af6256d2c7de5226d865beaad9015b79079c45d440",
   "routines": "c8f692dbc6198443e3730b0b9e1ae2dd88f2820b69b48e7091a82973802a00c9",
@@ -40,94 +42,6 @@ APP_TABLES = [
     "WorkoutExercisePlannedSet", "WorkoutReleasedExerciseSnapshot", "WorkoutResistanceGroup", "WorkoutResistanceGroupMember", "WorkoutSessionExecution", "WorkoutSessionExecutionItem",
     "WorkoutSessionExecutionOperation", "WorkoutSessionPauseInterval", "WorkoutSessionResistanceRest", "WorkoutSubstitution", "WorkoutTemplate",
 ]
-DOLLAR = re.compile(r'\$(?:[a-zA-Z_][a-zA-Z_0-9]*)?\$')
-HEADER = re.compile(r'^-- Name: ([^\n]+?); Type: ([^;\n]+); Schema: ([^;\n]+); Owner: ([^\n]+)\n--\n',re.M)
-IDENT = r'(?:[a-zA-Z_]\w*|"(?:[^"]|"")+")'
-SCHEMA_OBJECT = r'public\.' + IDENT
-SHA = lambda b: hashlib.sha256(b).hexdigest()
-def need(condition, reason):
-    if not condition: raise ValueError(reason)
-def dump_records(ddl):
-    snippets = HEADER.split(ddl)
-    need(len(snippets) > 1 and len(snippets) % 5 == 1, 'unexpected pg_dump headers')
-    for j in range(1, len(snippets), 5):
-        yield tuple(snippets[j:j+5])
-def skip_comment(text, i):
-    level=1
-    i+=2
-    while level and i<len(text):
-        if text.startswith('/*',i): level+=1; i+=2
-        elif text.startswith('*/',i): level-=1; i+=2
-        else: i+=1
-    need(not level,'unterminated comment')
-    return i
-def skip_quote(text, i):
-    q=text[i]
-    escaped=q=="'" and i>0 and text[i-1] in 'eE' and (i<=1 or not (text[i-2].isalnum() or text[i-2]=='_'))
-    i+=1
-    while i<len(text):
-        if escaped and text[i]=='\\': i+=2
-        elif text[i]==q:
-            if i+1<len(text) and text[i+1]==q: i+=2
-            else: return i+1
-        else: i+=1
-    raise ValueError('unterminated quote')
-def skip_dollar(text, i):
-    m=DOLLAR.match(text,i)
-    if not m: return None
-    j=text.find(m.group(0),m.end())
-    need(j>=0,'unterminated dollar block')
-    return j+len(m.group(0))
-def top(text, separators):
-    """Top-level statement/list separators, ignoring bodies and literals."""
-    i=depth=0
-    while i<len(text):
-        ch=text[i]
-        if text.startswith('--',i):
-            j=text.find('\n',i+2)
-            i=len(text) if j<0 else j+1
-            continue
-        if text.startswith('/*',i): i=skip_comment(text,i); continue
-        if ch in "\"'": i=skip_quote(text,i); continue
-        if ch=='$':
-            j=skip_dollar(text,i)
-            if j is not None: i=j; continue
-        if ch=='(':
-            if depth==0 and ch in separators: yield i
-            depth+=1
-        elif ch==')':
-            depth-=1
-            need(depth>=0,'unbalanced parens')
-            if depth==0 and ch in separators: yield i
-        elif depth==0 and ch in separators:
-            yield i
-        i+=1
-    need(depth==0,'unbalanced parens')
-def strip_prelude(s):
-    return re.sub(r'^(?:[ \t\r\n]+|--[^\n]*(?:\n|$))*','',s)
-def statements(s):
-    s=re.sub(r'^\\unrestrict [A-Za-z0-9]+$', '',s,flags=re.M)
-    j=0
-    for i in top(s,';'):
-        chunk=strip_prelude(s[j:i+1]).strip()
-        if chunk: yield chunk
-        j=i+1
-    need(not strip_prelude(s[j:]).strip(),'surplus dump tail')
-def detach(stmt):
-    m=re.match(r'CREATE TABLE ('+SCHEMA_OBJECT+r') \(',stmt)
-    need(m is not None,'unexpected table shape')
-    par=list(top(stmt,'()')); need(len(par)==2 and stmt[par[1]:]==');','unexpected table suffix')
-    inner=stmt[par[0]+1:par[1]]
-    offsets=[-1,*top(inner,','),len(inner)]
-    kept=[]; checks=[]
-    for a,b in zip(offsets,offsets[1:]):
-        field=inner[a+1:b].strip()
-        if field.startswith('CONSTRAINT '):
-            need(re.match(r'CONSTRAINT '+IDENT+r' CHECK \(',field),'unexpected inline constraint')
-            checks.append('ALTER TABLE ONLY '+m[1]+' ADD '+field+';')
-        else: kept.append(field)
-    need(kept,'empty relation')
-    return m[0]+'\n    '+',\n    '.join(kept)+'\n);', checks
 def acl_semantics(entries, kind, owner, bound_db_owner=None):
     """Expand PG16 implicit ACLs only after caller proves no role custom defaults."""
     defaults={'database':('CTc','Tc'),'schema':('UC',''),'table':('arwdDxt',''),
@@ -170,36 +84,6 @@ def catalog_projection(c, owner):
     projected['databaseAcl']=acl_semantics(c['databaseAcl'],'database',owner)
     return projected
 
-def schema_projection(ddl, owner):
-    clauses=collections.Counter()
-    owner_marker=' OWNER TO '+owner+';'
-    for name,kind,schema,record_owner,part in dump_records(ddl):
-        need(schema=='public' and record_owner==owner,'unexpected dump object owner')
-        for s in statements(part):
-            if s.endswith(owner_marker):
-                need(s.startswith(('ALTER TYPE ','ALTER TABLE ','ALTER VIEW ','ALTER FUNCTION ')),'unknown owner DDL')
-                continue
-            if name in ('_prisma_migrations','_prisma_migrations _prisma_migrations_pkey'):
-                need('_prisma_migrations' in s,'unknown prisma-ledger DDL')
-                continue
-            if s in ("SET default_tablespace = '';", 'SET default_table_access_method = heap;'): continue
-            if kind=='TABLE':
-                t,checks=detach(s); clauses['table',t]+=1
-                for check in checks: clauses['check',check.strip()]+=1
-            elif kind=='CHECK CONSTRAINT':
-                clauses['check',re.sub(r'\n[ \t]+ADD CONSTRAINT ',' ADD CONSTRAINT ',s,count=1)]+=1
-            elif kind=='ACL':
-                need(s.startswith('REVOKE ALL ON FUNCTION public."createAdipometryDraft"(') and
-                     s.endswith((' FROM '+owner+';',' FROM PUBLIC;')),'unexpected explicit column/object grant or revoke')
-                if s.endswith(' FROM '+owner+';'): s=s[:-len(owner+';')]+'@dbOwner;'
-                clauses['acl',s]+=1
-            else:
-                clauses[kind,s]+=1
-    return clauses
-
-
-def fingerprint(value):
-    return SHA(json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode())
 def actual_ledger(lines):
     need(len(lines)==1,'one-new-actual-ledger-row')
     row=json.loads(lines[0])
@@ -220,6 +104,17 @@ def candidate_identity(c,owner,db):
     need(not any(x['member']==owner for x in c['memberships']), 'ordinary-candidate-memberships')
     universe={'roles':[r for r in c['roles'] if r['name']!=owner], 'memberships':c['memberships']}
     need(fingerprint(universe)==ROLE_UNIVERSE,'infra-role-semantics')
+def candidate_census(c):
+    visible=c.get('appTableCountRlsActive')
+    if visible!=[]:
+        return {'status':'visibility-unverified'}
+    observed=c.get('appTableRowCounts')
+    want={'public.'+table:(3 if table=='AdipometryProtocol' else 0) for table in APP_TABLES}
+    if not isinstance(observed,dict) or observed.keys()!=want.keys() or not all(type(n) is int and n>=0 for n in observed.values()):
+        return {'status':'invalid-census-shape'}
+    return {'status':'expected-counts' if observed==want else 'count-difference',
+            'visibility':'no-active-RLS','sha256':fingerprint(observed),'appTables':len(observed)}
+
 def verify(lines,c,ddl,owner,db):
     row=actual_ledger(lines)
     candidate_identity(c,owner,db)
@@ -228,27 +123,26 @@ def verify(lines,c,ddl,owner,db):
          ledger[0]['checksum']==row['checksum'] and ledger[0]['startedAt']==row['started'] and
          ledger[0]['finishedAt']==row['finished'] and ledger[0]['rolledBackAt'] is None and
          ledger[0]['appliedSteps']==row['steps'],'catalog-ledger-stability')
+    census=candidate_census(c)
     projection=catalog_projection(c,owner)
     bad=[k for k in FACETS if fingerprint(projection[k])!=FACETS[k]]
     if bad:
-        return {'result':'semantic-difference','facets':bad}
+        return {'result':'semantic-difference','facets':bad,'candidateCensus':census}
     schema=schema_projection(ddl,owner)
     schema_fp=fingerprint(sorted((k[0],k[1],v) for k,v in schema.items()))
     if schema_fp!=SCHEMA_FINGERPRINT:
-        return {'result':'semantic-difference','facets':['schema-clauses']}
-    # The new privileged artifact separately records *actual* row counts for independent comparison.
-    need(c['appTableCountRlsActive']==[],'candidate-count-visibility-unverified')
-    observed=c['appTableRowCounts']
-    want={'public.'+table:(3 if table=='AdipometryProtocol' else 0) for table in APP_TABLES}
-    need(isinstance(observed,dict) and all(type(n) is int for n in observed.values()),'candidate-row-count-shape')
-    if observed!=want: return {'result':'semantic-difference','facets':['candidate-row-counts']}
+        return {'result':'semantic-difference','facets':['schema-clauses'],'candidateCensus':census,
+                'schemaDiagnostic':schema_diagnostic(ddl,owner)}
+    need(census['status'] in ('expected-counts','count-difference'),'candidate-row-count-visibility-or-shape')
+    if census['status']=='count-difference':
+        return {'result':'semantic-difference','facets':['candidate-row-counts'],'candidateCensus':census}
     return {'result':'ordinary-owner-fresh-and-noop-semantic-subset-match',
             'comparedReferenceRun':'51335020512','migrationSha256':MIGRATION_SHA,
             'catalogFingerprint':fingerprint(projection),'schemaFingerprint':schema_fp,
-            'rowCountsFingerprint':fingerprint(observed),'appTables':len(observed),'globalRows':3,
+            'rowCountsFingerprint':census['sha256'],'appTables':census['appTables'],'globalRows':3,
+            'candidateCensus':census,
             'actualLedgerRows':1,'limits':['no-upgrade-or-rollback','reference-census-separately-verified','not-H406']}
 def main():
-    from pathlib import Path
     if len(sys.argv)!=6: raise SystemExit(64)
     ledger,catalog,schema,owner,db=sys.argv[1:]
     try:
