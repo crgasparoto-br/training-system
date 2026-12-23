@@ -38,6 +38,11 @@ export function verifyUpstream(event,c){
 export function verifyIntroduction(parent,changes,oldWorkflowBlob){
  need(parent===INTRO_PARENT&&oldWorkflowBlob==='241e59f62a4e9e8029e78bda7f8231c7e42037da'&&changes===INTRO_PATHS.map(p=>'A\t'+p).join('\n'),'first-introduction');
 }
+export function verifyMergedPull(pr,c,parents,integratedTree,headTree){
+ need(Array.isArray(parents)&&parents.length===2&&parents[0]===INTRO_PARENT&&SHA40.test(parents[1])&&SHA40.test(integratedTree)&&integratedTree===headTree,'integrated-material-tree');
+ need(pr?.number===605&&pr.state==='closed'&&pr.merged===true&&pr.merge_commit_sha===c.producerSha&&pr.base?.ref==='main'&&pr.base?.repo?.full_name===REPO&&pr.head?.repo?.full_name===REPO&&pr.head?.ref==='ci/559-disposable-preflight'&&pr.head.sha===parents[1],'integrated-pr-identity');
+ return {pullRequest:605,materialHead:parents[1],materialTree:integratedTree,mergeMethod:'merge-two-parents'};
+}
 export function verifyRuns(up,down,c,upstreamId,workflow){
  need(workflow?.path===WORKFLOW&&Number.isSafeInteger(workflow.id)&&workflow.id>0,'downstream-workflow');
  need(up?.total_count===1&&up.workflow_runs?.length===1&&down?.total_count===1&&down.workflow_runs?.length===1,'ambiguous-run-history');
@@ -51,10 +56,11 @@ async function authorizeCollection(c){
  need(git('rev-parse','HEAD')===c.producerSha,'producer-head');
  verifyIntroduction(git('rev-parse','HEAD^1'),git('diff','--no-renames','--name-status','HEAD^1','HEAD').split('\n').sort().join('\n'),git('rev-parse','HEAD^1:'+UPSTREAM_PATH));
  need(git('rev-parse','HEAD:'+UPSTREAM_PATH)==='241e59f62a4e9e8029e78bda7f8231c7e42037da','upstream-source-drift');
+ const parents=git('rev-list','--parents','-n','1','HEAD').split(' ').slice(1),integratedTree=git('rev-parse','HEAD^{tree}');need(parents.length===2,'integrated-material-tree');const headTree=git('rev-parse','HEAD^2^{tree}');
  const event=JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH,'utf8')),id=verifyUpstream(event,c);
  const token=process.env.GITHUB_TOKEN;need(typeof token==='string'&&token.length>0,'actions-read-token');
  const api=async p=>{const r=await fetch('https://api.github.com/repos/'+REPO+p,{redirect:'error',headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},signal:AbortSignal.timeout(10000)});need(r.ok&&!r.headers.get('link'),'api-pagination-or-status');return r.json();};
- const get=async()=>{const branch=await api('/branches/main');need(branch.protected===true&&branch.commit?.sha===c.producerSha,'current-main-drift');const upstream=await api('/actions/workflows/'+UPSTREAM_ID);need(upstream.id===UPSTREAM_ID&&upstream.path===UPSTREAM_PATH&&upstream.name==='Validate PR','upstream-workflow-api');const wf=await api('/actions/workflows/issue-559-disposable-preflight.yml');const up=await api('/actions/workflows/'+UPSTREAM_ID+'/runs?head_sha='+c.producerSha+'&event=push&branch=main&per_page=100');const down=await api('/actions/workflows/'+wf.id+'/runs?per_page=100');return verifyRuns(up,down,c,id,wf);};
+ const get=async()=>{const branch=await api('/branches/main');need(branch.protected===true&&branch.commit?.sha===c.producerSha,'current-main-drift');const upstream=await api('/actions/workflows/'+UPSTREAM_ID);need(upstream.id===UPSTREAM_ID&&upstream.path===UPSTREAM_PATH&&upstream.name==='Validate PR','upstream-workflow-api');const merged=verifyMergedPull(await api('/pulls/605'),c,parents,integratedTree,headTree);const wf=await api('/actions/workflows/issue-559-disposable-preflight.yml');const up=await api('/actions/workflows/'+UPSTREAM_ID+'/runs?head_sha='+c.producerSha+'&event=push&branch=main&per_page=100');const down=await api('/actions/workflows/'+wf.id+'/runs?per_page=100');return {...verifyRuns(up,down,c,id,wf),...merged};};
  const first=await get(),second=await get();need(JSON.stringify(first)===JSON.stringify(second),'run-history-drift');delete process.env.GITHUB_TOKEN;return first;
 }
 
@@ -75,13 +81,20 @@ const childEnv={PATH:'/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/b
 const labels='org.training-system.issue559.c0';
 const dockerSocket='/run/docker.sock';
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-function makeDocker(c){
- const resources={db:null,observer:null,extra:null,fixture:null,probe:null,temp:null,adminReady:null,records:[],ambiguous:false};const runLabel=labels+'='+c.runId+'-'+randomBytes(6).toString('hex');
+export const probeExited=p=>Number.isInteger(p.exitCode)||typeof p.signalCode==='string'&&p.signalCode.length>0;
+export async function waitForProbeExit(p,ms=3000){
+ if(probeExited(p))return true;
+ await new Promise(resolve=>{const done=()=>{clearTimeout(timer);p.removeListener('exit',done);resolve();};const timer=setTimeout(done,ms);p.once('exit',done);if(probeExited(p))done();});
+ return probeExited(p);
+}
+function makeDocker(c,isActive=()=>true){
+ const active=()=>need(isActive(),'interrupted');
+ const resources={db:null,observer:null,extra:null,fixture:null,probe:null,temp:null,adminReady:null,records:[],ambiguous:false,started:false};const runLabel=labels+'='+c.runId+'-'+randomBytes(6).toString('hex');
  const exec=(bin,args,input,limit=30000)=>{
   try{return execFileSync(bin,args,{input,encoding:'utf8',timeout:limit,maxBuffer:2*1024*1024,env:childEnv,stdio:['pipe','pipe','pipe']}).trim();}
   catch{throw Error('C0:trusted-command-failed');}
  };
- const docker=(args,input,timeout)=>{try{return exec('/usr/bin/docker',['--host','unix:///run/docker.sock',...args],input,timeout);}catch(e){if(['run','rm'].includes(args[0]))resources.ambiguous=true;throw e;}};
+ const docker=(args,input,timeout)=>{if(['run','pull'].includes(args[0]))active();try{return exec('/usr/bin/docker',['--host','unix:///run/docker.sock',...args],input,timeout);}catch(e){if(['run','rm'].includes(args[0]))resources.ambiguous=true;throw e;}};
  const toJson=x=>JSON.parse(x);
  function inspect(id){
   need(ID.test(id),'container-id');
@@ -102,6 +115,7 @@ function makeDocker(c){
  function obs(f,sql){return docker(observerArgs(f),f.secret+'\n'+sql+'\n');}
  return {
  async prepare(){
+   active();resources.started=true;
    need(fs.realpathSync(dockerSocket)===dockerSocket&&fs.lstatSync(dockerSocket).isSocket(),'local-docker-socket');
    need(exec('/usr/bin/git',['-C',c.workspace,'rev-parse','HEAD'])===c.producerSha,'checkout-head');
    need(exec('/usr/bin/git',['-C',c.workspace,'diff','--name-only','HEAD','--',WORKFLOW,'scripts/ci','docs/execution-plans/active/2026-12-issue-559-disposable-preflight.md'])==='','producer-working-tree');
@@ -141,7 +155,7 @@ function makeDocker(c){
    const found=admin('postgres',readSQL("SELECT count(*) FROM pg_catalog.pg_roles WHERE rolname='"+owner+"'; SELECT count(*) FROM pg_catalog.pg_database WHERE datname IN ('"+db+"','"+control+"');"));
    need(found==='0\n0','preexisting-target');
    // Track only exact names after positive absence proof, so cleanup never touches other targets.
-   const secret=randomBytes(24).toString('hex');resources.fixture={tag,secret,withControl};
+   active();const secret=randomBytes(24).toString('hex');resources.fixture={tag,secret,withControl};
    admin('postgres',"CREATE ROLE "+owner+" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '"+secret+"';\nCREATE DATABASE "+db+" OWNER "+owner+" TEMPLATE template0;"+(withControl?"\nCREATE DATABASE "+control+" OWNER "+owner+" TEMPLATE template0;":""));
    return resources.fixture;
  },
@@ -156,7 +170,7 @@ function makeDocker(c){
  async competing(f){
    // Trusted read-only sleeping observer in an ordinary session, no writer or external port.
    const args=['--host','unix:///run/docker.sock',...observerArgs(f,'issue559_c0_probe')];
-   const p=spawn('/usr/bin/docker',args,{env:childEnv,stdio:['pipe','ignore','ignore']});resources.probe=p;
+   active();const p=spawn('/usr/bin/docker',args,{env:childEnv,stdio:['pipe','ignore','ignore']});resources.probe=p;
    let processError=false;p.on('error',()=>{processError=true;});p.stdin.on('error',()=>{processError=true;});
    p.stdin.end(f.secret+'\nBEGIN READ ONLY; SELECT pg_catalog.pg_sleep(20); COMMIT;\n');
    let seen=false;try{
@@ -164,9 +178,9 @@ function makeDocker(c){
      need(seen,'probe-not-observed');
      const o=this.samples(f);need(o.every(x=>x.otherSessions>=1),'competing-session-not-seen');
      return o;
-   }finally{p.kill('SIGTERM');await new Promise(r=>{if(p.exitCode!==null||p.signalCode!==null||processError)return r();p.once('exit',r);setTimeout(r,3000);});resources.probe=null;}
+   }finally{try{if(!probeExited(p))p.kill('SIGTERM');const stopped=await waitForProbeExit(p);resources.records.push({kind:'probe-process',verified:stopped});if(stopped)resources.probe=null;else{resources.ambiguous=true;throw Error('C0:probe-exit-unverified');}}catch(e){resources.ambiguous=true;throw e;}}
  },
- async makeNonempty(f){obs(f,'CREATE TABLE public.issue559_c0_probe (id integer);');},
+ async makeNonempty(f){active();obs(f,'CREATE TABLE public.issue559_c0_probe (id integer);');},
  extraContainer(){
    resources.extra=docker(['run',...common,'--network','container:'+resources.db,'--label',runLabel,'--entrypoint','sleep',IMAGE,'60']);need(ID.test(resources.extra),'extra-container-id');
  },
@@ -179,8 +193,9 @@ function makeDocker(c){
    need(proof==='0\n0','cleanup-fixture-unverified');resources.records.push({kind:'fixture',tag,withControl,roleCount:0,databaseCount:0,verified:true});resources.fixture=null;return true;
  },
  cleanup(){
+   if(!resources.started)return {complete:true,notStarted:true,disposableOnly:true,records:[]};
    let complete=!resources.ambiguous; if(resources.ambiguous)resources.records.push({kind:'daemon-mutation-outcome',verified:false});
-   if(resources.probe)try{resources.probe.kill('SIGTERM');resources.records.push({kind:'probe-process',verified:false});complete=false;}catch{complete=false;}
+   if(resources.probe)try{if(!probeExited(resources.probe))resources.probe.kill('SIGTERM');const verified=probeExited(resources.probe);resources.records.push({kind:'probe-process',verified});if(!verified)complete=false;}catch{complete=false;resources.records.push({kind:'probe-process',verified:false});}
    if(resources.fixture)try{this.dropFixture();}catch{complete=false;resources.records.push({kind:'fixture',tag:resources.fixture.tag,withControl:resources.fixture.withControl,verified:false});}
    let leftovers=[];try{leftovers=labelled();resources.records.push({kind:'label-reconcile',ids:leftovers.filter(x=>ID.test(x)),verified:leftovers.every(x=>ID.test(x))});}catch{complete=false;resources.records.push({kind:'label-reconcile',verified:false});}
    for(const id of new Set([resources.extra,resources.observer,resources.db,...leftovers])){
@@ -196,7 +211,7 @@ function reject(fn,marker){let ok=false;try{fn();}catch(e){ok=String(e?.message)
 export async function runReview(adapter,clock=Date.now){
  const evidence={state:'inconclusive',positive:null,negative:[],cleanup:{complete:false},executionAuthorized:false,lease:null};
  try{
-  await adapter.prepare();const start=clock();need(Number.isSafeInteger(start),'lease-expired');const expires=start+120000;let previous=start;const leaseCheck=()=>{const now=clock();need(Number.isSafeInteger(now)&&now>=previous&&now<expires,'lease-expired');previous=now;};evidence.lease={nonce:randomBytes(16).toString('hex'),startMs:start,expiresMs:expires,scope:'single-C0-disposable-run',activation:false};leaseCheck();const boundary=adapter.boundary();leaseCheck();const f=await adapter.provision(undefined,true);leaseCheck();
+  const beforePrepare=clock();need(Number.isSafeInteger(beforePrepare),'interrupted-before-prepare');await adapter.prepare();const start=clock();need(Number.isSafeInteger(start)&&start>=beforePrepare,'lease-expired');const expires=start+120000;let previous=start;const leaseCheck=()=>{const now=clock();need(Number.isSafeInteger(now)&&now>=previous&&now<expires,'lease-expired');previous=now;};evidence.lease={nonce:randomBytes(16).toString('hex'),startMs:start,expiresMs:expires,scope:'single-C0-disposable-run',activation:false};leaseCheck();const boundary=adapter.boundary();leaseCheck();const f=await adapter.provision(undefined,true);leaseCheck();
   const identity=adapter.identity(f),controlIdentity=adapter.identity(f,true),control=adapter.census(f,true),target=adapter.census(f,false);
   need(controlIdentity.cluster===identity.cluster&&controlIdentity.ownerOid===identity.ownerOid&&controlIdentity.owner===identity.owner&&controlIdentity.databaseOid!==identity.databaseOid&&controlIdentity.database===controlName(f.tag),'control-target-identity');
   const censusSha=compareCensus(control,target);
@@ -213,7 +228,7 @@ export async function runReview(adapter,clock=Date.now){
   leaseCheck();const n=await adapter.provision(undefined,false),nIdentity=adapter.identity(n);leaseCheck();
   await adapter.makeNonempty(n);leaseCheck();need(adapter.boundary().networkNamespace===boundary.networkNamespace,'namespace-race');const negativeSamples=adapter.samples(n);need(negativeSamples.every(x=>x.publicRelations>0),'fixture-object-not-observed');
   reject(()=>inspectPair(...negativeSamples,nIdentity),'sql-not-pristine');evidence.negative.push({control:'nonempty-catalog',kind:'actual-fixture',result:'rejected',observedRelations:negativeSamples.map(x=>x.publicRelations)});
-  leaseCheck();need(adapter.dropFixture(),'negative-fixture-cleanup');
+  leaseCheck();need(adapter.dropFixture(),'negative-fixture-cleanup');leaseCheck();
   evidence.state='diagnostic-proven';
  }catch(e){const msg=typeof e?.message==='string'&&/^C0:[a-z0-9-]+$/.test(e.message)?e.message:'C0:unclassified-failure';evidence.failure=msg;}
  finally{try{evidence.cleanup=adapter.cleanup();}catch{evidence.cleanup={complete:false};}
@@ -245,7 +260,7 @@ async function main(){
  const stop=()=>{interrupted=true;};
  process.on('SIGTERM',stop);process.on('SIGINT',stop);
  try {
- const authorizationReceipt=await authorizeCollection(c); const e=await runReview(makeDocker(c),()=>interrupted?NaN:Date.now());if(interrupted){e.state='inconclusive';e.failure='C0:interrupted';}
+ const authorizationReceipt=await authorizeCollection(c); const e=await runReview(makeDocker(c,()=>!interrupted),()=>interrupted?NaN:Date.now());if(interrupted){e.state='inconclusive';e.failure='C0:interrupted';}
  e.authorizationReceipt=authorizationReceipt;writeEvidence(c,e);
  need(typeof process.env.GITHUB_OUTPUT==='string'&&path.isAbsolute(process.env.GITHUB_OUTPUT),'output-path');
  fs.appendFileSync(process.env.GITHUB_OUTPUT,'artifact_complete=true\n');
