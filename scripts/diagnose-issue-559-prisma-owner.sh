@@ -22,8 +22,8 @@ migration_sha=b6a3e1ae1d81191a58c85589bdf11f41695d42059fae707f17fba32c028c8739
 fixture="scripts/fixtures/issue-559/migrations/$migration/migration.sql"
 upgrade_migration=20261223011000_issue_559_synthetic_upgrade
 upgrade_sha=16fd6afca3931ab0179d6cddd3e5bd0e1cfd93c8cd682980e2d9a05b0f432993
-rollback_migration=20261223012000_issue_559_synthetic_rollback
-rollback_sha=8f3390e430a411613b3ae89db36ec0ee3903a15d146a69c7c8fd6933bb6ad714
+rollback_migration=20261223013000_issue_559_synthetic_rollback_v2
+rollback_sha=6d381680e88468fb5ab5bdef8aca3a72882c1b8dae97221fa85561e3a15eb23f
 upgrade_fixture="scripts/fixtures/issue-559/migrations/$upgrade_migration/migration.sql"
 rollback_fixture="scripts/fixtures/issue-559/migrations/$rollback_migration/migration.sql"
 schema=apps/api/prisma/schema.prisma
@@ -131,13 +131,25 @@ FROM public._prisma_migrations ORDER BY migration_name COLLATE "C",id;
 SQL
 }
 if [[ $phase == rollback ]]; then
-  if migrate deploy >"$scratch/rollback.log" 2>&1; then
+  rollback_start=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
+  if migrate deploy >/dev/null 2>&1; then
     echo 'issue559_rollback=unexpected-success'; exit 72
   fi
-  # Require the exact deliberate failure, not an unrelated error.
-  grep -Fq 'Issue 559: intentional synthetic failure' "$scratch/rollback.log" || {
+  rollback_end=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
+  # The server can raise the intended error before Prisma can persist its log.
+  # Stream only this authenticated, time-bounded container log; never print raw lines.
+  docker logs --since "$rollback_start" --until "$rollback_end" "$CI_POSTGRES_CONTAINER_ID" 2>&1 |
+    python3 -c 'import re, sys
+db = sys.argv[1].encode("ascii")
+if re.fullmatch(rb"i559_empty_[0-9a-f]{12}", db) is None:
+    sys.exit(72)
+pattern = re.compile(rb"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3} UTC \[([0-9]+)\] ERROR:  Issue 559: intentional synthetic failure \[" + re.escape(db) + rb"\]")
+count = sum(pattern.fullmatch(line.rstrip(b"\r\n")) is not None for line in sys.stdin.buffer)
+sys.exit(0 if count == 1 else 72)
+' "$db" || {
     echo 'issue559_rollback=unattributed-failure'; exit 72;
   }
+  echo 'issue559_rollback_attribution=unique-tagged-server-error'
   ledger >"$scratch/ledger-rollback.jsonl"
   python3 scripts/verify-issue-559-synthetic-ledger.py rollback "$scratch/ledger-rollback.jsonl" "$rollback_migration" "$rollback_sha"
   rollback_ok=$(read_owner psql -X -qAt -v ON_ERROR_STOP=1 2>"$scratch/rollback-state.err" <<'SQL'
