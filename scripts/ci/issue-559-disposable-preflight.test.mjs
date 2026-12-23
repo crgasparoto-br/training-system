@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validateContext,checkImage,checkIsolation,PIN,runReview} from './issue-559-disposable-preflight.mjs';
-import {inspectPair,inspectObservationShape,compareCensus,validateCensus,normalizeFreshSchemaDump,parseJsonLines,CATALOGS,zeroTables,COUNT_KEYS,TRUE_KEYS,censusQuery,localInspectionQuery} from './issue-559-disposable-catalog.mjs';
-const c={GITHUB_REPOSITORY:'crgasparoto-br/training-system',GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_REF:'refs/heads/main',GITHUB_REF_PROTECTED:'true',RUNNER_ENVIRONMENT:'github-hosted',RUNNER_OS:'Linux',RUNNER_ARCH:'X64',GITHUB_SHA:'a'.repeat(40),GITHUB_WORKFLOW_SHA:'a'.repeat(40),GITHUB_WORKFLOW_REF:'crgasparoto-br/training-system/.github/workflows/issue-559-disposable-preflight.yml@refs/heads/main',GITHUB_RUN_ID:'1234',GITHUB_RUN_ATTEMPT:'1',GITHUB_WORKSPACE:'/work',RUNNER_TEMP:'/temp'};
+import {validateContext,checkImage,checkIsolation,PIN,runReview,verifyUpstream,verifyIntroduction,verifyRuns} from './issue-559-disposable-preflight.mjs';
+import {inspectPair,inspectObservationShape,compareCensus,validateCensus,normalizeFreshSchemaDump,parseJsonLines,CATALOGS,zeroTables,COUNT_KEYS,TRUE_KEYS,censusQuery,localInspectionQuery,checkAdminReady,ADMIN_READY_SQL} from './issue-559-disposable-catalog.mjs';
+const c={GITHUB_REPOSITORY:'crgasparoto-br/training-system',GITHUB_EVENT_NAME:'workflow_run',GITHUB_REF:'refs/heads/main',GITHUB_REF_PROTECTED:'true',RUNNER_ENVIRONMENT:'github-hosted',RUNNER_OS:'Linux',RUNNER_ARCH:'X64',GITHUB_SHA:'a'.repeat(40),GITHUB_WORKFLOW_SHA:'a'.repeat(40),GITHUB_WORKFLOW_REF:'crgasparoto-br/training-system/.github/workflows/issue-559-disposable-preflight.yml@refs/heads/main',GITHUB_RUN_ID:'1234',GITHUB_RUN_ATTEMPT:'1',GITHUB_RUN_NUMBER:'1',GITHUB_WORKSPACE:'/work',RUNNER_TEMP:'/temp'};
 const clone=x=>JSON.parse(JSON.stringify(x));
 test('exact trusted context and one attempt',()=>assert.equal(validateContext(c).attempt,1));
 for(const [key,value] of [['GITHUB_REF','refs/heads/develop'],['GITHUB_REF_PROTECTED','false'],['GITHUB_EVENT_NAME','pull_request'],['GITHUB_WORKFLOW_SHA','b'.repeat(40)],['GITHUB_RUN_ATTEMPT','2'],['RUNNER_ENVIRONMENT','self-hosted'],['RUNNER_ARCH','ARM64'],['DATABASE_URL','secret'],['PRODUCTION_DATABASE_URL','secret'],['DOCKER_HOST','tcp://other'],['DOCKER_CONTEXT','remote']])test('reject context '+key,()=>assert.throws(()=>validateContext({...c,[key]:value}),/C0:/));
@@ -45,7 +45,7 @@ function fake(fault=''){
  const a={calls,async prepare(){calls.push('prepare');if(fault==='prepare')throw Error('secret-DO-NOT-LOG');},
  boundary(){calls.push('boundary');if(extra&&fault!=='extra-not-rejected')throw Error('C0:unexpected-container');return boundary;},
  async provision(_,control){calls.push('provision:'+control);stage++;nonempty=false;return {tag:'123456abcdef'};},
- identity(){return target},census(_,control){calls.push('census');const x=clone(mockCensus);if(fault==='census'&&!control)x.pg_proc.sha256='b'.repeat(64);return x;},
+ identity(_,control){return control?{...target,database:'i559_control_123456abcdef',databaseOid:'56789'}:target},census(_,control){calls.push('census');const x=clone(mockCensus);if(fault==='census'&&!control)x.pg_proc.sha256='b'.repeat(64);return x;},
  schema(){return dump},
  samples(){calls.push('samples');return pair().map(x=>({...x,publicRelations:nonempty?1:0}));},
  verifyAdminDenied(){calls.push('admin-denied');return fault!=='admin'},
@@ -60,3 +60,26 @@ test('complete C0 mock never authorizes',async()=>{const a=fake(),e=await runRev
 for(const f of ['prepare','census','admin','concurrent','extra-not-rejected','nonempty','cleanup'])test('fail closed orchestration '+f,async()=>{const a=fake(f),e=await runReview(a);assert.equal(e.state,'inconclusive');assert.equal(e.executionAuthorized,false);assert.equal(a.calls.at(-1),'cleanup');assert.ok(!JSON.stringify(e).includes('secret-DO-NOT-LOG'));});
 
 test('expired diagnostic lease stops before provision',async()=>{const a=fake();let n=0;const e=await runReview(a,()=>n++===0?1700000000000:1700000120000);assert.equal(e.state,'inconclusive');assert.equal(e.failure,'C0:lease-expired');assert.ok(!a.calls.some(x=>x.startsWith('provision:')));});
+
+test('host function, no CIDR mask in loopback proof',()=>{assert.match(localInspectionQuery,/pg_catalog\.host\(pg_catalog\.inet_server_addr\(\)\)/);assert.throws(()=>inspectObservationShape({...obs,serverAddress:'127.0.0.1/32'},target),/C0:/);});
+const admin={cluster:target.cluster,database:'postgres',databaseOid:'5',owner:'postgres',sessionOwner:'postgres',roleOid:'10',superuser:true,backendPid:9,postmasterStarted:'2026-12-23 20:00:00+00',version:160016,socketSession:true,listenAddresses:'127.0.0.1',port:5432};
+test('final TCP plus local authenticated identity shape',()=>{assert.match(ADMIN_READY_SQL,/pg_postmaster_start_time/);assert.equal(checkAdminReady(admin,{...admin,backendPid:10}).tcpReady,true);});
+for(const [k,v] of [['listenAddresses',''],['socketSession',false],['owner','other'],['version',160015],['port',5433],['superuser',false]])test('reject unfinished or wrong admin '+k,()=>assert.throws(()=>checkAdminReady({...admin,[k]:v},admin),/C0:admin-final-identity/));
+test('reject postmaster replacement',()=>assert.throws(()=>checkAdminReady(admin,{...admin,postmasterStarted:'different'}),/C0:admin-postmaster-drift/));
+test('reject false control identity',async()=>{const a=fake();a.identity=()=>target;assert.equal((await runReview(a)).failure,'C0:control-target-identity');});
+test('both independent census digests and control identity in evidence',async()=>{const e=await runReview(fake());assert.equal(e.positive.census.targetSha256,e.positive.census.controlSha256);assert.notEqual(e.positive.controlIdentity.databaseOid,e.positive.targetIdentity.databaseOid);});
+
+test('boundary drift invalidates positive evidence',async()=>{const a=fake();let n=0;const old=a.boundary;a.boundary=()=>({...old(),nonce:++n});assert.equal((await runReview(a)).failure,'C0:boundary-drift');});
+
+const producer=validateContext(c), repo={full_name:producer.repository};
+const upRun={id:998,workflow_id:277560379,path:'.github/workflows/validate-pr.yml',name:'Validate PR',head_sha:producer.producerSha,head_branch:'main',event:'push',status:'completed',conclusion:'success',run_attempt:1,repository:repo,head_repository:repo};
+const evt={action:'completed',repository:repo,workflow_run:upRun};
+const dw={id:444,path:producer.workflow};
+const downRun={id:Number(producer.runId),workflow_id:dw.id,path:dw.path,head_sha:producer.producerSha,head_branch:'main',event:'workflow_run',status:'in_progress',run_attempt:1,run_number:1,repository:repo,head_repository:repo};
+const listing=r=>({total_count:1,workflow_runs:[r]});
+test('exact upstream and new downstream first run',()=>{assert.equal(verifyUpstream(evt,producer),998);assert.equal(verifyRuns(listing(upRun),listing(downRun),producer,998,dw).downstreamRunNumber,1);});
+for(const [k,v] of [['event','pull_request'],['head_sha','b'.repeat(40)],['conclusion','failure'],['head_branch','develop'],['run_attempt',2],['workflow_id',9],['head_repository',{full_name:'fork/repo'}]])test('reject upstream '+k,()=>assert.throws(()=>verifyUpstream({...evt,workflow_run:{...upRun,[k]:v}},producer),/C0:upstream-identity/));
+for(const [k,v] of [['run_number',2],['run_attempt',2],['id',567],['path','foreign.yml'],['status','queued']])test('reject downstream '+k,()=>assert.throws(()=>verifyRuns(listing(upRun),listing({...downRun,[k]:v}),producer,998,dw),/C0:downstream-api-mismatch/));
+test('duplicate visible run or pagination ambiguity consumes authorization',()=>assert.throws(()=>verifyRuns(listing(upRun),{total_count:2,workflow_runs:[downRun]},producer,998,dw),/ambiguous-run-history/));
+test('manual and rerun context rejected',()=>{for(const x of [{GITHUB_EVENT_NAME:'workflow_dispatch'},{GITHUB_RUN_NUMBER:'2'}])assert.throws(()=>validateContext({...c,...x}),/C0:/);});
+test('introduction must be exact',()=>assert.throws(()=>verifyIntroduction('b'.repeat(40),'A\tforeign','241e59f62a4e9e8029e78bda7f8231c7e42037da'),/first-introduction/));

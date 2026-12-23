@@ -1,13 +1,18 @@
 name: Issue 559 disposable preflight (diagnostic only)
 on:
-  workflow_dispatch:
+  workflow_run:
+    workflows: [Validate PR]
+    types: [completed]
+    branches: [main]
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: issue-559-disposable-preflight
   cancel-in-progress: false
 jobs:
   isolated-preflight:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.run_attempt == 1 && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_sha == github.sha && github.run_number == 1 && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -16,7 +21,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = crgasparoto-br/training-system
-          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_EVENT_NAME" = workflow_run
           test "$GITHUB_REF" = refs/heads/main
           test "$GITHUB_REF_PROTECTED" = true
           test "$RUNNER_ENVIRONMENT" = github-hosted
@@ -28,6 +33,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+          fetch-depth: 2
       - name: Verify trusted producer and pure controls
         shell: bash
         run: |
@@ -35,9 +41,12 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           node --test scripts/ci/issue-559-disposable-preflight.test.mjs
       - name: Disposable PG and psql metadata proof (no Prisma)
+        id: preflight
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/ci/issue-559-disposable-preflight.mjs
       - name: Upload redacted diagnostic evidence
-        if: always()
+        if: always() && steps.preflight.outputs.artifact_complete == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: issue-559-c0-${{ github.run_id }}-${{ github.run_attempt }}

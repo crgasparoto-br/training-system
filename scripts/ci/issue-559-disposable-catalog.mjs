@@ -12,7 +12,7 @@ SELECT pg_catalog.jsonb_build_object(
   'owner',current_user::text,
   'sessionOwner',session_user::text,
   'sessionPid',pg_catalog.pg_backend_pid(),
-  'serverAddress',pg_catalog.inet_server_addr()::text,
+  'serverAddress',pg_catalog.host(pg_catalog.inet_server_addr()),
   'serverPort',pg_catalog.inet_server_port(),
   'capturedAtMs',floor(extract(epoch FROM pg_catalog.clock_timestamp())*1000)::bigint,
   'databaseOid',d.oid::text,
@@ -134,3 +134,10 @@ export function inspectPair(a,b,target){
  return {snapshotCount:2,readOnly:true,ledgerAbsent:true,executionAuthorized:false};
 }
 export const IDENTITY_SQL=String.raw`SELECT pg_catalog.jsonb_build_object('cluster',(pg_catalog.pg_control_system()).system_identifier::text,'databaseOid',d.oid::text,'ownerOid',r.oid::text,'database',d.datname,'owner',r.rolname) FROM pg_catalog.pg_database d JOIN pg_catalog.pg_roles r ON d.datdba=r.oid WHERE d.datname=pg_catalog.current_database();`;
+
+export const ADMIN_READY_SQL=String.raw`SELECT pg_catalog.jsonb_build_object('cluster',(pg_catalog.pg_control_system()).system_identifier::text,'database',pg_catalog.current_database(),'databaseOid',d.oid::text,'owner',current_user::text,'sessionOwner',session_user::text,'roleOid',r.oid::text,'superuser',r.rolsuper,'backendPid',pg_catalog.pg_backend_pid(),'postmasterStarted',pg_catalog.pg_postmaster_start_time()::text,'version',pg_catalog.current_setting('server_version_num')::int,'socketSession',pg_catalog.inet_server_addr() IS NULL,'listenAddresses',pg_catalog.current_setting('listen_addresses'),'port',pg_catalog.current_setting('port')::int) FROM pg_catalog.pg_database d JOIN pg_catalog.pg_roles r ON r.rolname=current_user WHERE d.datname=pg_catalog.current_database();`;
+export function checkAdminReady(a,b){
+ const keys=['cluster','database','databaseOid','owner','sessionOwner','roleOid','superuser','backendPid','postmasterStarted','version','socketSession','listenAddresses','port'];
+ for(const x of [a,b])need(exact(x,keys)&&/^[1-9][0-9]{10,24}$/.test(x.cluster)&&oid(x.databaseOid)&&oid(x.roleOid)&&x.database==='postgres'&&x.owner==='postgres'&&x.sessionOwner==='postgres'&&x.superuser===true&&x.socketSession===true&&x.version===160016&&x.listenAddresses==='127.0.0.1'&&x.port===5432&&Number.isSafeInteger(x.backendPid)&&x.backendPid>0&&typeof x.postmasterStarted==='string'&&x.postmasterStarted.length>0,'admin-final-identity');
+ need(keys.filter(k=>k!=='backendPid').every(k=>a[k]===b[k]),'admin-postmaster-drift');return {cluster:a.cluster,databaseOid:a.databaseOid,roleOid:a.roleOid,postmasterStarted:a.postmasterStarted,version:a.version,tcpReady:true,localAuthenticated:true};
+}
