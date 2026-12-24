@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {validateContext,checkImage,checkIsolation,PIN,runReview,verifyUpstream,verifyCorrection,uniqueCorrectionPull,verifyRuns,verifyMergedPull,waitForProbeExit,writeEvidence,newImageObservation,verifyEngine,checkRegistryBytes,checkContainerIdentity,permittedBlobRedirect,readRegistry,DOCKER_FORMATS,parseEngineOutput,parseImageOutput,parseContainerOutput} from './issue-559-disposable-preflight.mjs';
+import {validateContext,checkImage,checkIsolation,PIN,runReview,verifyUpstream,verifyCorrection,uniqueCorrectionPull,verifyRuns,verifyMergedPull,waitForProbeExit,writeEvidence,newImageObservation,verifyEngine,checkRegistryBytes,checkContainerIdentity,permittedBlobRedirect,readRegistry,DOCKER_FORMATS,parseEngineOutput,parseImageOutput,parseContainerOutput,observeDockerFormat} from './issue-559-disposable-preflight.mjs';
 import {inspectPair,inspectObservationShape,compareCensus,validateCensus,normalizeFreshSchemaDump,parseJsonLines,CATALOGS,zeroTables,COUNT_KEYS,TRUE_KEYS,censusQuery,localInspectionQuery,checkAdminReady,ADMIN_READY_SQL} from './issue-559-disposable-catalog.mjs';
 const c={GITHUB_REPOSITORY:'crgasparoto-br/training-system',GITHUB_EVENT_NAME:'workflow_run',GITHUB_REF:'refs/heads/main',GITHUB_REF_PROTECTED:'true',RUNNER_ENVIRONMENT:'github-hosted',RUNNER_OS:'Linux',RUNNER_ARCH:'X64',GITHUB_SHA:'a'.repeat(40),GITHUB_WORKFLOW_SHA:'a'.repeat(40),GITHUB_WORKFLOW_REF:'crgasparoto-br/training-system/.github/workflows/issue-559-disposable-preflight.yml@refs/heads/main',GITHUB_RUN_ID:'1234',GITHUB_RUN_ATTEMPT:'1',GITHUB_RUN_NUMBER:'2',GITHUB_WORKSPACE:'/work',RUNNER_TEMP:'/temp'};
 const clone=x=>JSON.parse(JSON.stringify(x));
@@ -26,6 +26,34 @@ test('Docker CLI templates are explicit JSON arrays, no tabwriter separators or 
   assert.ok(fmt.startsWith('[')&&fmt.endsWith(']'));assert.ok(!fmt.includes('\t'),name);assert.ok(!fmt.includes('{{json .}}'),name);assert.ok(!fmt.includes('Config.Env'),name);
  }
  assert.ok(DOCKER_FORMATS.version.includes('{{json .Client.APIVersion}}')&&DOCKER_FORMATS.version.includes('{{json .Server.APIVersion}}'));
+});
+// Static selector regression independent of the implementation's field list;
+// source docker/cli v29.4.2 vendored typed InspectResponse definitions use ID.
+test('typed Docker image/container selector contract, no raw JSON key fallback',()=>{
+ const fields={
+  version:['Client.Version','Server.Version','Client.APIVersion','Server.APIVersion'],
+  info:['Driver','DriverStatus','OSType','Architecture'],
+  image:['ID','Os','Architecture','RepoDigests','Descriptor'],
+  container:['ID','Image','ImageManifestDescriptor','State.Pid','State.Running','HostConfig','Mounts','Config.User','NetworkSettings.Ports']
+ };
+ for(const [name,expected] of Object.entries(fields)){
+  const selectors=[...DOCKER_FORMATS[name].matchAll(/{{json \.([A-Za-z.]+)}}/g)].map(m=>m[1]);
+  assert.deepEqual(selectors,expected,name);
+  assert.equal(DOCKER_FORMATS[name], '['+expected.map(x=>'{{json .'+x+'}}').join(',')+']');
+ }
+});
+for(const kind of ['version','info','image','container'])test('sanitized formatted CLI invocation failure '+kind,()=>{
+ const o=newImageObservation();o.phase='image-inspect';const source='secret-output-NEVER-LOG';
+ assert.throws(()=>observeDockerFormat(o,kind,fmt=>{assert.equal(fmt,DOCKER_FORMATS[kind]);throw Error(source);}),new RegExp('C0:docker-'+kind+'-invocation'));
+ assert.equal(o.cliInvocations['image-inspect:'+kind],'failed');assert.ok(!JSON.stringify(o).includes(source));
+});
+test('distinguish successful formatted CLI invocation from invalid output and identity divergence',()=>{
+ const o=newImageObservation();o.phase='image-inspect';
+ const invalid=observeDockerFormat(o,'image',()=>'{malformed');
+ assert.equal(o.cliInvocations['image-inspect:image'],'ok');assert.throws(()=>parseImageOutput(invalid),/C0:image-format/);
+ const raw=observeDockerFormat(o,'image',()=>JSON.stringify([PIN.index,'linux','amd64',['postgres@'+PIN.manifest],null]));
+ assert.throws(()=>checkImage(parseImageOutput(raw),'classic',o),/C0:image-pin/);
+ assert.equal(o.cliInvocations['image-inspect:image'],'ok');
 });
 test('parse exact Docker version/info JSON and verify both backend forms',()=>{
  for(const e of [classicEngine,modernEngine]){
@@ -171,7 +199,7 @@ const correctionPaths=['.github/workflows/issue-559-disposable-preflight.yml','d
 const correction=[original,correctionPaths,oldWorkflow,upBlob,upBlob,catalog,catalog];
 test('exact correction and unchanged upstream/catalog',()=>assert.doesNotThrow(()=>verifyCorrection(...correction)));
 for(let i=0;i<correction.length;i++)test('reject changed correction binding '+i,()=>{const a=[...correction];a[i]='foreign';assert.throws(()=>verifyCorrection(...a),/C0:correction-identity/);});
-test('unique PR associated with protected merge',()=>{assert.equal(uniqueCorrectionPull([{number:606}]),606);for(const x of [null,[],[{number:605}],[{number:606},{number:607}],[{number:'606'}]])assert.throws(()=>uniqueCorrectionPull(x),/C0:ambiguous-correction-pr/);});
+test('unique PR associated with protected merge',()=>{assert.equal(uniqueCorrectionPull([{number:606}]),606);for(const x of [null,[],[{number:605}],[{number:607}],[{number:606},{number:607}],[{number:'606'}]])assert.throws(()=>uniqueCorrectionPull(x),/C0:ambiguous-correction-pr/);});
 
 test('interruption prevents prepare and provision',async()=>{const a=fake(),e=await runReview(a,()=>NaN);assert.equal(e.failure,'C0:interrupted-before-prepare');assert.equal(e.state,'inconclusive');assert.ok(!a.calls.some(x=>x==='prepare'||x.startsWith('provision:')));});
 test('lease expiry during final drop cannot report success',async()=>{const a=fake(),original=a.dropFixture;let now=1700000000000;let drops=0;a.dropFixture=()=>{const result=original();if(++drops===2)now+=120000;return result;};const e=await runReview(a,()=>now);assert.equal(e.state,'inconclusive');assert.equal(e.failure,'C0:lease-expired');assert.equal(a.calls.at(-1),'cleanup');});
@@ -181,6 +209,7 @@ const parents=[original,'b'.repeat(40)],mergeTree='c'.repeat(40);
 const merged={number:606,state:'closed',merged:true,merge_commit_sha:producer.producerSha,base:{ref:'main',repo},head:{ref:'ci/559-c0-docker-identity-r1',sha:parents[1],repo}};
 test('proof of regular two-parent merge and material tree',()=>assert.equal(verifyMergedPull(merged,producer,parents,mergeTree,mergeTree,606).materialHead,parents[1]));
 test('reject squash/rebase or different material tree',()=>{assert.throws(()=>verifyMergedPull(merged,producer,[parents[0]],mergeTree,mergeTree,606),/integrated-material-tree/);assert.throws(()=>verifyMergedPull(merged,producer,parents,mergeTree,'d'.repeat(40),606),/integrated-material-tree/);});
+test('reject different later PR even with matching association number',()=>assert.throws(()=>verifyMergedPull({...merged,number:607},producer,parents,mergeTree,mergeTree,607),/C0:integrated-pr-identity/));
 for (const mutant of [{...merged,merged:false},{...merged,number:605},{...merged,head:{...merged.head,ref:'ci/559-disposable-preflight'}},{...merged,merge_commit_sha:'d'.repeat(40)},{...merged,head:{...merged.head,sha:'e'.repeat(40)}},{...merged,head:{...merged.head,repo:{full_name:'fork/repo'}}}])test('reject mismatched merged PR identity '+JSON.stringify(mutant).slice(0,55),()=>assert.throws(()=>verifyMergedPull(mutant,producer,parents,mergeTree,mergeTree,606),/integrated-pr-identity/));
 function evidenceFixture(){const workspace=fs.mkdtempSync(path.join(os.tmpdir(),'c0-mock-'));const p=path.join(workspace,'scripts/ci');fs.mkdirSync(p,{recursive:true});fs.writeFileSync(path.join(p,'issue-559-disposable-preflight.mjs'),'fake controller');fs.mkdirSync(path.join(workspace,'.github/workflows'),{recursive:true});fs.writeFileSync(path.join(workspace,'.github/workflows/issue-559-disposable-preflight.yml'),'fake workflow');return workspace;}
 const mockEvidence={state:'inconclusive',positive:null,negative:[],cleanup:{complete:false},lease:null,authorizationReceipt:{mock:true}};

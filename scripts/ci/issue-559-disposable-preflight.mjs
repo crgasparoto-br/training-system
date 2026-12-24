@@ -29,7 +29,7 @@ export function validateContext(e){
 // Keep the workflow identity and monotonic run ordinal, not a reset or a rerun.
 const ORIGINAL_MERGE='dbd6ba3fe62cd55101ba15822e4b056c09389006',ORIGINAL_RUN=51454954667;
 const DOWNSTREAM_ID=466081949,UPSTREAM_ID=277560379,UPSTREAM_PATH='.github/workflows/validate-pr.yml';
-const CORRECTION_BRANCH='ci/559-c0-docker-identity-r1';
+const CORRECTION_BRANCH='ci/559-c0-docker-identity-r1',CORRECTION_PR=606;
 const CONTROLLER='scripts/ci/issue-559-disposable-preflight.mjs',CATALOG='scripts/ci/issue-559-disposable-catalog.mjs';
 const CORRECTION_PATHS=[WORKFLOW,CONTROLLER,'scripts/ci/issue-559-disposable-preflight.test.mjs','docs/execution-plans/active/2026-12-issue-559-disposable-preflight.md'].sort();
 export function verifyUpstream(event,c){
@@ -41,12 +41,12 @@ export function verifyCorrection(parent,changes,oldWorkflow,oldUpstream,newUpstr
  need(parent===ORIGINAL_MERGE&&changes===CORRECTION_PATHS.map(p=>'M\t'+p).join('\n')&&oldWorkflow==='0cb1419a076c70f824a3fc50ff884d24b37c5e1c'&&oldUpstream==='241e59f62a4e9e8029e78bda7f8231c7e42037da'&&newUpstream===oldUpstream&&oldCatalog==='23171f7ae3eeab0d03998393322a2414f5c625b3'&&newCatalog===oldCatalog,'correction-identity');
 }
 export function uniqueCorrectionPull(list){
- need(Array.isArray(list)&&list.length===1&&Number.isSafeInteger(list[0]?.number)&&list[0].number>605,'ambiguous-correction-pr');
+ need(Array.isArray(list)&&list.length===1&&list[0]?.number===CORRECTION_PR,'ambiguous-correction-pr');
  return list[0].number;
 }
 export function verifyMergedPull(pr,c,parents,integratedTree,headTree,number){
  need(Array.isArray(parents)&&parents.length===2&&parents[0]===ORIGINAL_MERGE&&SHA40.test(parents[1])&&SHA40.test(integratedTree)&&integratedTree===headTree,'integrated-material-tree');
- need(Number.isSafeInteger(number)&&number>605&&pr?.number===number&&pr.state==='closed'&&pr.merged===true&&pr.merge_commit_sha===c.producerSha&&pr.base?.ref==='main'&&pr.base?.repo?.full_name===REPO&&pr.head?.repo?.full_name===REPO&&pr.head?.ref===CORRECTION_BRANCH&&pr.head.sha===parents[1],'integrated-pr-identity');
+ need(number===CORRECTION_PR&&pr?.number===CORRECTION_PR&&pr.state==='closed'&&pr.merged===true&&pr.merge_commit_sha===c.producerSha&&pr.base?.ref==='main'&&pr.base?.repo?.full_name===REPO&&pr.head?.repo?.full_name===REPO&&pr.head?.ref===CORRECTION_BRANCH&&pr.head.sha===parents[1],'integrated-pr-identity');
  return {pullRequest:number,materialHead:parents[1],materialTree:integratedTree,mergeMethod:'merge-two-parents'};
 }
 const downSubject=x=>x?.workflow_id===DOWNSTREAM_ID&&[WORKFLOW,WORKFLOW+'@main'].includes(x.path)&&x.head_branch==='main'&&x.event==='workflow_run'&&x.run_attempt===1&&x.repository?.full_name===REPO&&x.head_repository?.full_name===REPO;
@@ -83,7 +83,7 @@ const platformOK=x=>x?.os==='linux'&&x.architecture==='amd64'&&(x.variant==null|
 const descriptorOK=(x,pin,size,mediaType)=>x?.digest===pin&&x.size===size&&x.mediaType===mediaType;
 const record=(o,predicate,value)=>{o.predicates[predicate]=value===true;return o.predicates[predicate];};
 const guard=(o,checks,reason)=>{const values=Object.entries(checks).map(([k,v])=>record(o,k,v));need(values.every(Boolean),reason);};
-export function newImageObservation(){return {phase:'not-started',verified:false,engine:null,registry:{},image:null,containers:{},predicates:{}};}
+export function newImageObservation(){return {phase:'not-started',verified:false,engine:null,registry:{},image:null,containers:{},cliInvocations:{},predicates:{}};}
 // Moby docker-v29.4.2: classic img.ID() vs containerd target.Digest.
 // Unknown or unreviewed API versions and contradictory storage signals fail shut.
 export function verifyEngine(v,o){
@@ -175,9 +175,17 @@ export function checkIsolation(db,side,all,namespace,proof,o){
 export const DOCKER_FORMATS=Object.freeze({
  version:'[{{json .Client.Version}},{{json .Server.Version}},{{json .Client.APIVersion}},{{json .Server.APIVersion}}]',
  info:'[{{json .Driver}},{{json .DriverStatus}},{{json .OSType}},{{json .Architecture}}]',
- image:'[{{json .Id}},{{json .Os}},{{json .Architecture}},{{json .RepoDigests}},{{json .Descriptor}}]',
- container:'[{{json .Id}},{{json .Image}},{{json .ImageManifestDescriptor}},{{json .State.Pid}},{{json .State.Running}},{{json .HostConfig}},{{json .Mounts}},{{json .Config.User}},{{json .NetworkSettings.Ports}}]'
+ image:'[{{json .ID}},{{json .Os}},{{json .Architecture}},{{json .RepoDigests}},{{json .Descriptor}}]',
+ container:'[{{json .ID}},{{json .Image}},{{json .ImageManifestDescriptor}},{{json .State.Pid}},{{json .State.Running}},{{json .HostConfig}},{{json .Mounts}},{{json .Config.User}},{{json .NetworkSettings.Ports}}]'
 });
+// Use Go typed fields (.ID, not the JSON key .Id) so typed rendering handles
+// nullable descriptor pointers; the CLI raw map fallback uses missingkey=error.
+export function observeDockerFormat(o,kind,invoke){
+ need(Object.hasOwn(DOCKER_FORMATS,kind),'docker-format-kind');
+ const key=o.phase+':'+kind;
+ try{const raw=invoke(DOCKER_FORMATS[kind]);o.cliInvocations[key]='ok';return raw;}
+ catch{o.cliInvocations[key]='failed';throw Error('C0:docker-'+kind+'-invocation');}
+}
 function dockerArray(raw,length,reason){
  let a;try{a=JSON.parse(raw);}catch{throw Error('C0:'+reason);}
  need(Array.isArray(a)&&a.length===length,reason);return a;
@@ -215,7 +223,7 @@ function makeDocker(c,isActive=()=>true){
  const docker=(args,input,timeout)=>{if(['run','pull'].includes(args[0]))active();try{return exec('/usr/bin/docker',['--host','unix:///run/docker.sock',...args],input,timeout);}catch(e){if(['run','rm'].includes(args[0]))resources.ambiguous=true;throw e;}};
  function inspect(id){
   need(ID.test(id),'container-id');
-  return parseContainerOutput(docker(['container','inspect','--format',DOCKER_FORMATS.container,id]),id);
+  return parseContainerOutput(observeDockerFormat(resources.imageObservation,'container',fmt=>docker(['container','inspect','--format',fmt,id])),id);
  }
  function list(all=false){const s=docker(['ps',...(all?['--all']:[]),'--quiet','--no-trunc']);return s?s.split('\n'):[];}
  function labelled(){const s=docker(['ps','--all','--quiet','--no-trunc','--filter','label='+runLabel]);return s?s.split('\n'):[];}
@@ -234,7 +242,7 @@ function makeDocker(c,isActive=()=>true){
    need(fs.realpathSync(dockerSocket)===dockerSocket&&fs.lstatSync(dockerSocket).isSocket(),'local-docker-socket');
    need(exec('/usr/bin/git',['-C',c.workspace,'rev-parse','HEAD'])===c.producerSha,'checkout-head');
    need(exec('/usr/bin/git',['-C',c.workspace,'diff','--name-only','HEAD','--',WORKFLOW,'scripts/ci','docs/execution-plans/active/2026-12-issue-559-disposable-preflight.md'])==='','producer-working-tree');
-   const engine=()=>parseEngineOutput(docker(['version','--format',DOCKER_FORMATS.version]),docker(['info','--format',DOCKER_FORMATS.info]));
+   const engine=()=>parseEngineOutput(observeDockerFormat(o,'version',fmt=>docker(['version','--format',fmt])),observeDockerFormat(o,'info',fmt=>docker(['info','--format',fmt])));
    o.phase='engine-before-pull';const backend=verifyEngine(engine(),o);
    guard(o,{'host-containerless-before-pull':list(true).length===0},'dedicated-host-job');
    o.phase='registry-chain';checkRegistryBytes(await readRegistry(o,active),o);
@@ -242,7 +250,7 @@ function makeDocker(c,isActive=()=>true){
    o.phase='engine-after-pull';const after=newImageObservation();try{verifyEngine(engine(),after);}finally{o.engineAfterPull=after.engine;o.engineAfterPullPredicates=after.predicates;}
    guard(o,{'engine-stable':JSON.stringify(after.engine)===JSON.stringify(o.engine),'host-containerless-after-pull':list(true).length===0},'engine-drift');
    o.phase='image-inspect';
-   resources.imageProof=checkImage(parseImageOutput(docker(['image','inspect','--format',DOCKER_FORMATS.image,IMAGE])),backend,o);
+   resources.imageProof=checkImage(parseImageOutput(observeDockerFormat(o,'image',fmt=>docker(['image','inspect','--format',fmt,IMAGE]))),backend,o);
    o.verified=true;o.phase='image-verified';
    return resources.imageProof;
  },
