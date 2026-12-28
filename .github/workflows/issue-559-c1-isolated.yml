@@ -8,6 +8,7 @@ permissions:
   contents: read
   actions: read
   pull-requests: read
+  issues: read
 concurrency:
   group: issue-559-c1-one-collection
   cancel-in-progress: false

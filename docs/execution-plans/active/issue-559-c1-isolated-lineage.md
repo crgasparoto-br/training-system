@@ -26,7 +26,7 @@ Produção, bases existentes, Render/H406, credenciais reais, deploy, alteraçã
 - [x] Controlador de sequência com adaptador sintético: instalação → no-op → upgrade → falha transacional esperada, mesmas identidade e catálogo/ledger por fase, validação de stage antes/depois, limpeza obrigatória e interrupção em divergência. Ainda sem adaptador real.
 - [x] Inspeção Docker real (somente leitura, sem invocar em ambiente sem Docker): pin PG e Node, backend/CLI/API revisados, duas instâncias rotuladas exclusivas, namespace de rede sem bridge/portas, sem mounts externos ou privilégios. Testes com respostas sintéticas; daemon real pendente.
 - [x] Implementado produtor concreto: isolamento Docker por pins OCI e mountinfo real, instância recém-provisionada, classificador somente leitura antes de cada spawn, idêntico alvo/lease, owner comum sem CREATEDB, verificação de stage/runtime, entrega Prisma por ambiente fechado e limpeza. Ainda sem execução do daemon real.
-- [ ] Executar com Prisma 5.22.0 e engine 605197351a3c8bdd595af2d2a9bc3025bca48ea2, schema temporário byte-idêntico e ambiente fechado. Package graph mínimo sem instalação npm scripts, SRI da lock congelada, downloads engine íntegros, OCI Node/PG exatos. Engine real e ABI ainda não verificados.
+- [ ] Executar com Prisma 5.22.0 e engine 605197351a3c8bdd595af2d2a9bc3025bca48ea2, schema temporário byte-idêntico e ambiente fechado. Package graph mínimo sem instalação npm scripts, SRI da lock congelada, downloads engine íntegros, OCI Node/PG exatos. Bytes oficiais dos dois engines verificados por GET binário e checksums separados; ELF declara libssl.so.3/libcrypto.so.3. Execução e ABI no sidecar real ainda pendentes.
 - [x] Comparador puro de transições: ledger por nomes/checksums, no-op idêntico, upgrade preserva registro anterior e tentativa falha preserva linha não finalizada, dados e catálogo de testemunho.
 - [ ] Provar instalação e no-op com schema/ledger/ACL equivalentes à referência original autenticada, sem relaxar funções legadas nem privilégios. Upgrade no mesmo DB, verificar DDL e DML do controle positivo; tentativa falha deve preservar a sentinela, remover o efeito de DDL e preservar as linhas bem-sucedidas anteriores, mantendo a nova linha de tentativa falha como evidência (sem `resolve` ou reset).
 - [ ] Provar negativos de acesso e isolamento pertinentes. O upgrade e o rollback em dados sintéticos não comprovam recuperação ou homologação H406.
@@ -56,6 +56,7 @@ não se normalizam os relatórios nem os SQL históricos para satisfazer uma ins
   workflow não protegido, ambiente self-hosted, qualquer ordinal/tentativa diferente de 1 e qualquer mudança do main.
 - O produtor valida via GitHub API o evento Validate PR de push, sua execução única verde no SHA integrado,
   PR de integração exclusiva, os dois pais, árvore idêntica ao head revisado, nosso workflow e histórico singular.
+  Autentica também o comentário delegado #8146093162 por ID, issue, autor, timestamps e SHA-256 do corpo original; não é parecer de auditoria.
   Revalida antes de criar contêiner, provisionar fixture e cada preparação de stage. Token somente leitura fica em memória
   no controlador e não chega ao ambiente subprocesso, ao Docker, banco, runtime Prisma ou artefatos.
 - Evidência de runtime: digests OCI PG16.16 e Node 20.20.2/amd64 validados por bytes, SRI da lock Prisma 5.22.0,
@@ -74,3 +75,22 @@ Caso qualquer pré-requisito falhe, termina sem mutação adicional (quando poss
 isolada e registra falha. O ordinal 1 é consumido mesmo quando a coleta não chega ao banco: jamais repetir ou resetar.
 Se engine, ABI, Docker ou workflow não estiverem disponíveis, confirmar o impedimento concreto e avaliar nova decisão
 específica. Esta entrega permanece experimental, sem produção, H406, homologação profissional ou encerramento da #559.
+
+
+### Prova de disponibilidade antes da integração (28/12/2026)
+
+Referências oficiais Prisma 5.22.0: `packages/fetch-engine/src/downloadZip.ts` documenta checksums com filename;
+`packages/fetch-engine/src/utils.ts` e `packages/get-platform/src/getNodeAPIName.ts` fixam URL/nome Linux.
+O publisher retornou o caminho exato `./debian-openssl-3.0.x/<basename>`; o parser rejeita outros paths, nomes e
+linhas duplicadas. Tanto checksums publicados quanto bytes gzip/ELF ficam fixados para esta coleta:
+
+| Motor | SHA-256 gzip | Bytes gzip | SHA-256 ELF | Bytes ELF |
+|---|---|---:|---|---:|
+| schema-engine | af3cf33c73a950cdc626f921534f2543bacdb2976add12b1311456f5866dbe15 | 7896069 | cedeae04739cfa085493da2bafb5d1e4da0247fc74f2995a51ee24f20c9890be | 18802864 |
+| libquery_engine.so.node | 113c0c2093233206668c7e90183ec6570618972c7d9a8db27447ae9c55620a34 | 7399215 | 35860a5c0fb2f79e7b38c40747c4d212318d97e1910ca528b133c802716de0b8 | 16161048 |
+
+Verificação por bytes oficiais e `readelf -d` (sem executar engines) mostrou ABI OpenSSL 3 para ambos.
+A origem real do runtime ainda será revalidada antes da mutação, sem fallback.
+Moby docker-v29.4.2 `daemon/container/container_unix.go` (TmpfsMounts/GetMountPoints) e
+`daemon/inspect.go` confirmam que HostConfig.Tmpfs e MountPoints inspecionados não são a mesma projeção;
+a presença de tmpfs em kernel mountinfo é positivamente exigida, além da proibição de mounts externos.

@@ -25,7 +25,11 @@ from issue_559_c1_sequence import run_sequence
 REPO="crgasparoto-br/training-system"
 WORKFLOW=".github/workflows/issue-559-c1-isolated.yml"
 BRANCH="ci/559-c1-isolated"
+AUTH_ID=8146093162
 AUTHORITY="https://github.com/crgasparoto-br/training-system/issues/559#issuecomment-8146093162"
+AUTH_AUTHOR="crgSolverIt"
+AUTH_TIME="2026-12-28T09:41:39Z"
+AUTH_BODY_SHA256="28811ee9f9b24c9269a2ba196ebadc9da8ed3a19d4413e60fbeef022bd1b05d7"
 BASE="2dfe833da88e5171308374c0f1c032faf1e2bb8d"
 REFERENCE_HEAD="084290c28805756a88b021ec6de008d52e229e60"
 UPSTREAM_ID=277560379
@@ -80,6 +84,20 @@ def verify_event(event,c):
     require(type(r.get("id")) is int and r["id"]>0,"invalid upstream ID")
     return r["id"]
 
+def verify_authority(comment):
+    # The delegated owner decision is separately authenticated. The fixed
+    # URL alone is not proof and this disclosure is not the audit opinion.
+    body=comment.get("body")
+    require(comment.get("id")==AUTH_ID and comment.get("html_url")==AUTHORITY
+            and comment.get("issue_url")=="https://api.github.com/repos/"+REPO+"/issues/559"
+            and comment.get("user",{}).get("login")==AUTH_AUTHOR
+            and comment.get("author_association")=="COLLABORATOR"
+            and comment.get("created_at")==comment.get("updated_at")==AUTH_TIME
+            and isinstance(body,str) and hashlib.sha256(body.encode("utf-8")).hexdigest()==AUTH_BODY_SHA256,
+            "delegated authorization record missing or changed")
+    return {"authority":AUTHORITY,"authorityId":AUTH_ID,"authorityAuthor":AUTH_AUTHOR,
+            "authorityCreatedAt":AUTH_TIME,"authorityBodySha256":AUTH_BODY_SHA256}
+
 def verify_merge(pr,c,parents,tree,head_tree):
     require(len(parents)==2 and parents[0]==BASE and SHA.fullmatch(parents[1])
             and SHA.fullmatch(tree) and tree==head_tree,"integrated producer differs from reviewed head")
@@ -129,6 +147,7 @@ def authorize(root):
     upstream_id=verify_event(parse_json(raw),c)
     api=api_factory(os.environ["GITHUB_TOKEN"])
     def verify():
+        owner_scope=verify_authority(api("/issues/comments/"+str(AUTH_ID)))
         branch=api("/branches/main")
         require(branch.get("protected") is True and branch.get("commit",{}).get("sha")==c["producerSha"],
                 "protected main changed")
@@ -145,7 +164,7 @@ def authorize(root):
         require(wf.get("path")==WORKFLOW and type(wf.get("id")) is int and wf["id"]>0,"unexpected C1 workflow")
         d=one(api("/actions/workflows/"+str(wf["id"])+"/runs?per_page=100"))
         run_subject(d,wf["id"],WORKFLOW,c,current=True)
-        return c|merge|{"authority":AUTHORITY,"upstreamRunId":u["id"],"upstreamWorkflowId":UPSTREAM_ID,
+        return c|merge|owner_scope|{"upstreamRunId":u["id"],"upstreamWorkflowId":UPSTREAM_ID,
                        "workflowId":wf["id"],"upstreamCreated":u["created_at"],"collectionCreated":d["created_at"]}
     first=verify()
     require(first==verify(),"authorization state changed")

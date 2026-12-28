@@ -30,6 +30,16 @@ PACKAGE_PINS = {
 }
 PG_PLATFORM = "debian-openssl-3.0.x"
 ENGINE_NAMES = ("schema-engine", "libquery_engine.so.node")
+# Separate official-origin byte proof (28/12/2026): range reads of
+# checksums and exact immutable downloads, decompressed ELF checksums,
+# readelf NEEDED libssl.so.3/libcrypto.so.3 without execution. Require
+# live checksums AND these byte pins; never checksum-ignore or mirror.
+ENGINE_PINS={
+ "schema-engine": ("af3cf33c73a950cdc626f921534f2543bacdb2976add12b1311456f5866dbe15",7896069,
+                   "cedeae04739cfa085493da2bafb5d1e4da0247fc74f2995a51ee24f20c9890be",18802864),
+ "libquery_engine.so.node": ("113c0c2093233206668c7e90183ec6570618972c7d9a8db27447ae9c55620a34",7399215,
+                             "35860a5c0fb2f79e7b38c40747c4d212318d97e1910ca528b133c802716de0b8",16161048),
+}
 CLI_HASH = "ff0102cdfadfecb884c5f0b6e43661f4ef2a31917dbfad3157236ba8e8532388"
 MAX_SIZE = 96 * 1024 * 1024
 HEX = re.compile(r"[a-f0-9]{64}")
@@ -91,19 +101,37 @@ def package_files(package, version, integrity, raw):
     return {"node_modules/"+package+"/"+k:v for k,v in files.items()}
 
 
+def parse_engine_checksum(raw,filename):
+    """Accept the official checksum alone or exact published filename.
+
+    Prisma 5.22.0 downloadZip.ts explicitly describes filename-bearing
+    sha256sum responses. The observed publisher emits
+    ./debian-openssl-3.0.x/<basename>; no other path or duplicate line.
+    """
+    require(type(raw) is bytes and 0<len(raw)<=512 and filename in
+            {n+z for n in ENGINE_NAMES for z in ("",".gz")},"invalid checksum subject")
+    suffix=re.escape(filename.encode())
+    match=re.fullmatch(rb"([a-f0-9]{64})(?:[ \t]+(?:"+suffix+rb"|\./"+
+                       re.escape(PG_PLATFORM.encode())+rb"/"+suffix+rb"))?\r?\n?",raw)
+    require(match is not None,"unexpected engine checksum")
+    return match.group(1).decode("ascii")
+
+
 def engine_file(name, fetch=fetch_exact):
-    require(name in ENGINE_NAMES, "unreviewed engine")
+    require(name in ENGINE_PINS, "unreviewed engine")
     prefix=f"https://binaries.prisma.sh/all_commits/{ENGINE}/{PG_PLATFORM}/{name}"
-    expected_gz=fetch(prefix+".gz.sha256",512).decode("ascii").strip()
-    expected_raw=fetch(prefix+".sha256",512).decode("ascii").strip()
-    require(HEX.fullmatch(expected_gz) and HEX.fullmatch(expected_raw),"unexpected engine checksum")
-    compressed=fetch(prefix+".gz", MAX_SIZE)
-    require(sha(compressed)==expected_gz,"compressed engine checksum mismatch")
+    expected_gz=parse_engine_checksum(fetch(prefix+".gz.sha256",512),name+".gz")
+    expected_raw=parse_engine_checksum(fetch(prefix+".sha256",512),name)
+    pinned_gz,gz_bytes,pinned_raw,raw_bytes=ENGINE_PINS[name]
+    require(expected_gz==pinned_gz and expected_raw==pinned_raw,"official engine checksum changed")
+    compressed=fetch(prefix+".gz",gz_bytes)
+    require(len(compressed)==gz_bytes and sha(compressed)==expected_gz,"compressed engine checksum mismatch")
     with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as f:
-        raw=f.read(MAX_SIZE+1)
-    require(0<len(raw)<=MAX_SIZE and sha(raw)==expected_raw and raw[:4]==b"\x7fELF",
+        raw=f.read(raw_bytes+1)
+    require(len(raw)==raw_bytes and sha(raw)==expected_raw and raw[:4]==b"\x7fELF",
             "engine binary checksum or format mismatch")
-    return raw, {"commit":ENGINE,"compressedSha256":expected_gz,"sha256":expected_raw}
+    return raw, {"commit":ENGINE,"compressedSha256":expected_gz,"compressedBytes":gz_bytes,
+                 "sha256":expected_raw,"uncompressedBytes":raw_bytes}
 
 
 def build_runtime(fetch=fetch_exact):
