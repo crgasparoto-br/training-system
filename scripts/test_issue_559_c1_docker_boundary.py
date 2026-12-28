@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from issue_559_c1_docker_boundary import DockerBoundary, PIN
+from issue_559_c1_registry import verify_node_config
 
 DB="a"*64
 NODE="b"*64
@@ -44,6 +45,12 @@ class Tests(unittest.TestCase):
     def verify(self): return DockerBoundary(DB,NODE,TAG).verify()
     def rejects(self):
         with self.assertRaises(ValueError): self.verify()
+    def test_node_image_config_no_automatic_volumes(self):
+        for volumes in (None,{}):
+            verify_node_config({"config":{"Env":["NODE_VERSION=20.20.2"],"Volumes":volumes}})
+        for volumes in ({"/cache":{}},[],False):
+            with self.assertRaises(ValueError): verify_node_config({"config":{"Env":["NODE_VERSION=20.20.2"],"Volumes":volumes}})
+        with self.assertRaises(ValueError): verify_node_config({"config":{"Env":["NODE_VERSION=20.20.1"]}})
     def test_good(self): self.assertEqual(self.verify()["containerCount"],2)
     def test_foreign_container(self): self.ids.append("c"*64); self.rejects()
     def test_wrong_image(self): self.node[1]=PIN["pg"]["manifest"]; self.rejects()

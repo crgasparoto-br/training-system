@@ -10,7 +10,7 @@ from issue_559_c1_runtime import NoRedirect
 
 PINS={
     "pg":("postgres","sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93",10301,8871),
-    "node":("node","sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0",6490,6877),
+    "node":("node","sha256:8f693eaa7e0a8e71560c9a82b55fd54c2ae920a2ba5d2cde28bac7d1c01c9ba5",6410,6749),
 }
 OCI_INDEX="application/vnd.oci.image.index.v1+json"
 OCI_MANIFEST="application/vnd.oci.image.manifest.v1+json"
@@ -19,6 +19,11 @@ OCI_CONFIG="application/vnd.oci.image.config.v1+json"
 def check(raw,digest,size):
     require(len(raw)==size and "sha256:"+hashlib.sha256(raw).hexdigest()==digest,"registry bytes mismatch")
     return json.loads(raw)
+
+def verify_node_config(config):
+    runtime=config.get("config",{})
+    require("NODE_VERSION=20.20.2" in runtime.get("Env",[]),"Node config version mismatch")
+    require(runtime.get("Volumes") in (None,{}),"Node image declares automatic volumes")
 
 def verify_chain(name,read):
     require(name in PINS,"unreviewed OCI subject")
@@ -38,7 +43,7 @@ def verify_chain(name,read):
     config=check(read("blobs/"+pin["config"],"application/octet-stream",config_size),pin["config"],config_size)
     require(config.get("os")=="linux" and config.get("architecture")=="amd64","config platform mismatch")
     if name=="node":
-        require("NODE_VERSION=20.20.2" in config.get("config",{}).get("Env",[]),"Node config version mismatch")
+        verify_node_config(config)
     return {"index":index_hash,"indexBytes":index_size,"manifest":pin["manifest"],"manifestBytes":pin["size"],
             "config":pin["config"],"configBytes":config_size,"platform":"linux/amd64"}
 

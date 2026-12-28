@@ -27,9 +27,9 @@ PIN = {
         "size": 2867, "user": "70:70",
     },
     "node": {
-        "manifest": "sha256:3d0f05455dea2c82e2f76e7e2543964c30f6b7d673fc1a83286736d44fe4c41c",
-        "config": "sha256:9da6b4e352d0d5c94963eba1832408f5b7b08839cd8be9b6610c05de5118c704",
-        "size": 1929, "user": "1000:1000",
+        "manifest": "sha256:cacf10e99285cbbc891452e31249c1b5ec3ba225f40028fae946b75aeaf1b66a",
+        "config": "sha256:33ed5ef90e835c40007b658b2d7cb1354b282bffcb53feceb305e9feff1d98e1",
+        "size": 2493, "user": "1000:1000",
     },
 }
 FORMAT = ('[{{json .ID}},{{json .Image}},{{json .ImageManifestDescriptor}},'

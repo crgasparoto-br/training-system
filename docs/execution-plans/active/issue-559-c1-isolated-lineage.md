@@ -94,3 +94,17 @@ A origem real do runtime ainda será revalidada antes da mutação, sem fallback
 Moby docker-v29.4.2 `daemon/container/container_unix.go` (TmpfsMounts/GetMountPoints) e
 `daemon/inspect.go` confirmam que HostConfig.Tmpfs e MountPoints inspecionados não são a mesma projeção;
 a presença de tmpfs em kernel mountinfo é positivamente exigida, além da proibição de mounts externos.
+
+A imagem slim foi rejeitada antes da integração: oito requisitos de runtime foram examinados pela árvore OCI e a ABI
+OpenSSL 3 não existia no slim (prova SHA-256 54c657ce1ab04dbb1694839f9e53d4a774f94271b6a6a2737d8558121cc17c40).
+A alternativa oficial `node:20.20.2-bookworm`, amd64, é fixada por index, manifesto e config imutáveis, não tag solta:
+- index sha256:8f693eaa7e0a8e71560c9a82b55fd54c2ae920a2ba5d2cde28bac7d1c01c9ba5 (6410 bytes);
+- manifest sha256:cacf10e99285cbbc891452e31249c1b5ec3ba225f40028fae946b75aeaf1b66a (2493 bytes);
+- config sha256:33ed5ef90e835c40007b658b2d7cb1354b282bffcb53feceb305e9feff1d98e1 (6749 bytes).
+A prova offline das oito camadas (398351173 bytes) verificou SHA/size de cada blob e efeitos de whiteout,
+sem executar ou extrair a imagem. Prova JSON SHA-256 0606d46906ef4436ef480707e0b5f9d4e7e173cc25649cf666fa57df668d677b.
+O filesystem efetivo contém Node 20.20.2, GNU tar, ldd, libssl3/openssl 3.0.19-1~deb12u2 e as bibliotecas
+libssl.so.3 SHA-256 59d05945be216348714894906b60b8411e9d8dfdd414c38cb1024e3011bb9630,
+libcrypto.so.3 SHA-256 7c3c55df3d0972beaf53a784401711764aa764ad33c360e45bdc27e1c55a275b.
+Config.Volumes está ausente; a cadeia do produtor rejeita volume automático e o runtime ainda exige mounts/kernel
+namespace autorizados, versão exata e ABI ldd real antes de qualquer banco. Nenhuma instalação de pacote em contêiner.
