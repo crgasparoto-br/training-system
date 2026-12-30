@@ -1,0 +1,431 @@
+name: Issue 559 C1 supplemental isolated semantic replay
+
+# Technical supplemental evidence only. Not the operational C1 collection, a
+# required check, certification, approval, or authority to merge. Controller
+# must obtain independent exact-blob review BEFORE publishing this candidate
+# and independently reconcile the original artifact/run after execution.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+jobs:
+  replay:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'ci/559-c1-isolated' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: material
+          fetch-depth: 0
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: crgasparoto-br/skill
+          ref: 62ee7ae7c0d3c58c63304cfbc83805b1a18e8a22
+          path: trusted-skill
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Authenticate source and execute official isolated replay
+        env:
+          READ_TOKEN: ${{ github.token }}
+          OUTPUT: ${{ runner.temp }}/c1-semantic-technical
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The inline host orchestration is part of the independently reviewed
+          # workflow blob. No candidate module, hook, dependency, or script is
+          # imported/executed on the host; only the pinned Skill validator.
+          cd "$RUNNER_TEMP"
+          /usr/bin/python3 -I -B - <<'PY'
+          import base64, gzip, hashlib, json, os, re, subprocess, sys, urllib.request
+          from pathlib import Path
+
+          repo = "crgasparoto-br/training-system"
+          base = "2dfe833da88e5171308374c0f1c032faf1e2bb8d"
+          skill = "62ee7ae7c0d3c58c63304cfbc83805b1a18e8a22"
+          workflow = ".github/workflows/issue-559-c1-semantic-replay.yml"
+          fixture = "scripts/fixtures/issue-559/c1-semantic-plan.json"
+          probe = "scripts/fixtures/issue-559/c1-semantic-probe.py"
+          ws = Path(os.environ["GITHUB_WORKSPACE"])
+          material, trusted = ws / "material", ws / "trusted-skill"
+          out = Path(os.environ["OUTPUT"])
+          out.mkdir(mode=0o700, exist_ok=False)
+          root = out / "workspace"
+          root.mkdir(mode=0o700)
+          for sub in ("product", "cases", "proof", "sources"):
+              (root / sub).mkdir(mode=0o700)
+
+          def require(ok, message):
+              if not ok:
+                  raise RuntimeError(message)
+
+          def sha(raw):
+              return hashlib.sha256(raw).hexdigest()
+
+          def enc(obj, *, sort=False):
+              return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), sort_keys=sort).encode() + b"\n"
+
+          def write(path, raw):
+              with path.open("xb") as stream:
+                  stream.write(raw)
+              return sha(raw)
+
+          def git(directory, *args):
+              return subprocess.check_output(
+                  ["/usr/bin/git", "-C", str(directory), "-c", "core.hooksPath=/dev/null", *args],
+                  env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LANG": "C"},
+                  stderr=subprocess.DEVNULL, timeout=40)
+
+          def rev(directory, ref):
+              return git(directory, "rev-parse", ref).decode().strip()
+
+          def blob(directory, commit, path):
+              meta = git(directory, "ls-tree", "-z", commit, "--", path)
+              require(meta.endswith(b"\0") and meta.count(b"\0") == 1, "ambiguous exact Git path")
+              mode, kind, oidpath = meta[:-1].split(b" ", 2)
+              oid, actual = oidpath.split(b"\t", 1)
+              require(mode == b"100644" and kind == b"blob" and actual.decode() == path, "unexpected Git object")
+              raw = git(directory, "cat-file", "blob", oid.decode())
+              expect = hashlib.sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest()
+              require(expect == oid.decode(), "Git blob bytes mismatch")
+              return raw, oid.decode()
+
+          expected_env = {"GITHUB_REPOSITORY": repo, "GITHUB_EVENT_NAME": "pull_request",
+                          "RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64",
+                          "GITHUB_RUN_ATTEMPT": "1"}
+          require(all(os.environ.get(k) == v for k, v in expected_env.items()), "unexpected replay runner or event")
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+          pr = event["pull_request"]
+          number, head, preview = pr["number"], pr["head"]["sha"], os.environ["GITHUB_SHA"]
+          require(type(number) is int and number > 0 and all(re.fullmatch(r"[0-9a-f]{40}", x) for x in (head, preview)),
+                  "invalid PR identity")
+          require(event["repository"]["full_name"] == repo and pr["base"]["repo"]["full_name"] == repo
+                  and pr["base"]["ref"] == "main" and pr["base"]["sha"] == base
+                  and pr["head"]["repo"]["full_name"] == repo and pr["head"]["ref"] == "ci/559-c1-isolated",
+                  "wrong C1 PR subject")
+          require(os.environ.get("GITHUB_WORKFLOW_REF") == f"{repo}/{workflow}@refs/pull/{number}/merge"
+                  and os.environ.get("GITHUB_WORKFLOW_SHA") == preview, "workflow source differs from reviewed preview")
+          require(rev(material, "HEAD") == preview and
+                  git(material, "rev-list", "--parents", "-n", "1", preview).decode().split() == [preview, base, head]
+                  and rev(material, preview+"^{tree}") == rev(material, head+"^{tree}"), "merge preview identity or tree differs")
+          require(rev(trusted, "HEAD") == skill and sys.version_info[:2] == (3, 12), "tooling or Python mismatch")
+          contract, contract_oid = blob(material, base, "docs/audit/github-native-contract.json")
+          require(contract_oid == "535cce4013f94d523231a0c8e70e518d4e9160be"
+                  and json.loads(contract)["audit_mode"] == "native-github", "trusted consumer policy differs")
+          require(blob(material, base, ".github/workflows/validate-pr.yml") ==
+                  blob(material, head, ".github/workflows/validate-pr.yml"), "mandatory CI changed")
+          original = "66bed6cd2b82180d118bc020ff9105c55d5215b3"
+          require(blob(material, original, ".github/workflows/issue-559-c1-isolated.yml") ==
+                  blob(material, head, ".github/workflows/issue-559-c1-isolated.yml"), "one-shot CI changed")
+          delta = git(material, "diff", "--no-renames", "--name-status", original, head).decode().splitlines()
+          require(sorted(delta) == sorted(["A\t"+workflow, "A\t"+fixture, "A\t"+probe,
+                                           "M\tscripts/issue_559_c1_collect.py"]), "lane scope changed")
+          old_collect, _ = blob(material, original, "scripts/issue_559_c1_collect.py")
+          new_collect, _ = blob(material, head, "scripts/issue_559_c1_collect.py")
+          added = b"".join(b'    "'+p.encode()+b'",\n' for p in (workflow, fixture, probe))
+          marker = b'PATHS=sorted({WORKFLOW,"docs/execution-plans/active/issue-559-c1-isolated-lineage.md",\n'
+          require(old_collect.count(marker) == 1 and new_collect == old_collect.replace(marker, marker+added),
+                  "collection guard changed beyond exact path inventory")
+
+          workflow_raw, workflow_oid = blob(material, head, workflow)
+          require(blob(material, preview, workflow) == (workflow_raw, workflow_oid), "preview workflow differs")
+          plan_raw, plan_oid = blob(material, head, fixture)
+          probe_raw, probe_oid = blob(material, head, probe)
+          require(len(plan_raw) < 4_000_000 and len(probe_raw) < 16_000, "planned fixture size")
+          plan = json.loads(plan_raw)
+          require(plan["base"] == base and plan["skill_pin"] == skill and plan["original_head"] == original
+                  and plan["status"] == "planned-not-executed", "fixture target differs")
+          identity = {"repository":repo,"issue":559,"pull_request":number,"head":head,"base":base,"preview":preview,
+                      "tree":rev(material, head+"^{tree}"),"run":os.environ["GITHUB_RUN_ID"],"attempt":1,
+                      "skill":skill,"python":sys.version,"workflow_sha256":sha(workflow_raw),"workflow_blob":workflow_oid,
+                      "plan_sha256":sha(plan_raw),"plan_blob":plan_oid,"probe_sha256":sha(probe_raw),"probe_blob":probe_oid,
+                      "contract_blob":contract_oid,"scope":"supplemental synthetic technical evidence ONLY",
+                      "authority":"prepublication exact-blob review and independent post-run reconciliation external to this lane"}
+          write(out/"identity.json", enc(identity, sort=True))
+          write(out/"reviewed-plan.json", plan_raw)
+          ep = "probe.py"
+          ep_hash = write(root/ep, probe_raw)
+          modules = ("adapter","boundary","collect","docker_boundary","material","observations",
+                     "registry","runtime","sequence","transition")
+          product = {}
+          for mod in modules:
+              name = "issue_559_c1_"+mod+".py"
+              raw, oid = blob(material, head, "scripts/"+name)
+              product[name] = {"git_blob":oid,"sha256":write(root/"product"/name, raw)}
+          write(out/"products.json", enc(product, sort=True))
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  raise RuntimeError("unexpected GitHub API redirect")
+          opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+          token = os.environ.pop("READ_TOKEN")
+          require(bool(token), "missing read token")
+          def api(path):
+              url = "https://api.github.com/repos/"+repo+path
+              request = urllib.request.Request(url, headers={"Authorization":"Bearer "+token,
+                       "Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"})
+              with opener.open(request, timeout=30) as response:
+                  require(response.status == 200 and response.geturl() == url, "GitHub source response differs")
+                  raw = response.read(2_000_001)
+              require(len(raw) <= 2_000_000, "GitHub source response oversized")
+              return json.loads(raw)
+          live = api("/pulls/"+str(number))
+          require(live["number"] == number and live["head"]["sha"] == head and live["base"]["sha"] == base
+                  and live["merge_commit_sha"] == preview and live["state"] == "open", "authenticated live PR changed")
+          sources = []
+          for s in plan["sources"]:
+              sid = s["id"]
+              require(bool(re.fullmatch(r"SRC-[A-Z0-9-]+", sid)), "unsafe specification source ID")
+              cid = s["comment"]
+              if cid is None:
+                  record = api("/issues/559")
+                  require(record["number"] == 559 and record["state"] == "open", "issue changed")
+                  locator = "https://github.com/"+repo+"/issues/559"
+              else:
+                  require(type(cid) is int and cid > 0, "invalid authorized source ID")
+                  record = api("/issues/comments/"+str(cid))
+                  locator = "https://github.com/"+repo+"/issues/559#issuecomment-"+str(cid)
+                  require(record["id"] == cid and record["html_url"] == locator
+                          and record["issue_url"] == "https://api.github.com/repos/"+repo+"/issues/559"
+                          and record["user"]["login"] == s["login"] and record["created_at"] == s["created_at"]
+                          and record["updated_at"] == s["updated_at"], "canonical comment identity changed")
+              raw = record["body"].encode()
+              require(sha(raw) == s["sha256"], "canonical scope source changed")
+              relative = "sources/"+sid+".txt"
+              write(root/relative, raw)
+              sources.append({"id":sid,"kind":s["kind"],"path":relative,"locator":locator,"sha256":sha(raw),
+                              "textual":True,"required":True,"extract_source_id":None,"line_count":len(raw.splitlines())})
+          del token
+          # Only pinned Skill files are imported on host. Dependencies of this
+          # validator are stdlib plus these pinned sibling modules; no pip.
+          tooling = trusted/"entregar-issue/scripts"
+          validator_files = ("validate_semantic_mutation_saturation.py","risk_inference.py","specification.py","performance_policy.py")
+          tool_hashes = {}
+          for f in validator_files:
+              raw, oid = blob(trusted, skill, "entregar-issue/scripts/"+f)
+              require((tooling/f).read_bytes() == raw and not (tooling/f).is_symlink(), "trusted Skill bytes drift")
+              tool_hashes[f] = {"git_blob":oid,"sha256":sha(raw)}
+          require(tool_hashes[validator_files[0]]["sha256"] == "7f47a64c2133bf267e80356c8fe20f821c36a8bedca37aa6244121372955e651",
+                  "unexpected replay validator")
+          write(out/"tooling.json", enc(tool_hashes, sort=True))
+          sys.path.insert(0, str(tooling))
+          from validate_semantic_mutation_saturation import replay, validate, trusted_host_tool
+          from specification import extract_candidates
+          from risk_inference import requires_semantic_mutation_saturation
+          require(bool(trusted_host_tool("unshare") or trusted_host_tool("docker")), "no official isolated launcher")
+
+          # Independent containment probe: generated by this reviewed workflow,
+          # not the candidate. The same official backend is used for all cases.
+          contain = b"""import os, pathlib, sys
+          assert not any(k.startswith(('GITHUB_','ACTIONS_','RUNNER_','READ_TOKEN')) for k in os.environ)
+          assert not pathlib.Path('/run/docker.sock').exists()
+          assert not pathlib.Path('/var/run/docker.sock').exists()
+          assert not pathlib.Path('/root/.ssh').exists()
+          assert not pathlib.Path('/home/runner/.ssh').exists()
+          target=pathlib.Path('/workspace/.containment-write')
+          try:
+              with target.open('xb') as f: f.write(b'containment probe')
+          except OSError:
+              pass
+          else:
+              sys.exit(9)
+          print('ISOLATED')
+          """
+          # Indentation inside the triple-quoted literal is stripped only at
+          # the YAML document boundary; dedent covers its explicit lines.
+          import textwrap
+          contain = textwrap.dedent(contain.decode()).encode()
+          control = "trusted-containment.py"
+          containment_hash = write(root/control, contain)
+          empty = root/"containment-input.json"
+          write(empty, b"{}\n")
+          errors = []
+          passed = replay(["/usr/bin/python3",control,"{source}"],control,containment_hash,root,empty,"trusted containment",errors)
+          require(passed is not None and passed.returncode == 0 and passed.stdout == b"ISOLATED\n" and passed.stderr == b"" and not errors,
+                  "mandatory containment failed; no semantic cases executed")
+          write(out/"containment.json", enc({"procedure_sha256":containment_hash,"exit":passed.returncode,
+                                             "stdout_sha256":sha(passed.stdout),"stderr_sha256":sha(passed.stderr)},sort=True))
+
+          # External-source-derived identity and reviewed bindings; no scope
+          # dispositions are asserted. The semantic gate reads these originals.
+          groups = plan["groups"]
+          bindings = [{"requirement_id":g["requirement_id"],"risk_family":g["risk_family"],"surface":g["surface"],
+                       "entrypoint":ep,"entrypoint_sha256":ep_hash} for g in groups.values()]
+          snap = {"schema_version":1,"repository":repo,"issue":559,"primary_source_id":"SRC-ISSUE-559",
+                  "sources":sources,"canonical_gate_bindings":bindings}
+          snapshot = root/"specification-snapshot.json"
+          snap_hash = write(snapshot, enc(snap,sort=True))
+          errors = []
+          _, _, candidates = extract_candidates(snapshot, errors)
+          require(not errors and candidates, "canonical obligation extraction failed")
+          originals = {o["candidate_key"]:o for o in plan["original_obligations"]}
+          actual = {o["candidate_key"]:o for o in candidates}
+          require(all(key in actual and all(actual[key][f] == o[f] for f in
+                      ("source_id","source_sha256","source_line","source_text","flags")) for key,o in originals.items()),
+                  "original canonical obligations changed")
+          obligations = []
+          for idx,o in enumerate(candidates,1):
+              orig = originals.get(o["candidate_key"])
+              key = orig["id"] if orig else "LANE-SOURCE-"+str(idx)
+              ids = [g["requirement_id"] for g in groups.values() if key in g["obligation_ids"]]
+              require(not requires_semantic_mutation_saturation([o["source_text"]]),
+                      "new canonical semantic requirement must receive explicit reviewed binding")
+              obligations.append(o|{"id":key,"requirement_ids":ids or ["C1-PENDING-"+key],
+                                    "disposition":"pending","inventory_ids":[],"assertion_ids":[],"scope_decision":None,
+                                    "rationale":"Technical isolated replay only, no independent closure or real C1 proof."})
+          closure = {"schema_version":3,"specification_snapshot":{"path":snapshot.name,"sha256":snap_hash},
+                     "primary_issue_source_id":"SRC-ISSUE-559","obligations":obligations}
+          write(root/"requirement-closure.json", enc(closure,sort=True))
+          matrix = {"head_sha":head,"requirements":[{"requirement_id":g["requirement_id"],
+                       "risk_surfaces":[{"risk_family":g["risk_family"],"surface":g["surface"],"semantic_saturation_required":True}]}
+                      for g in groups.values()]}
+          write(root/"requirement-attack-matrix.json", enc(matrix,sort=True))
+
+          # Construct independent expected sibling bytes from reviewed seed
+          # data; never invoke the candidate transform on the host.
+          def reverse_maps(v):
+              if isinstance(v,dict): return {k:reverse_maps(v[k]) for k in reversed(list(v))}
+              if isinstance(v,list): return [reverse_maps(x) for x in v]
+              return v
+          import copy
+          def sibling(data):
+              rule, args = data["rule"],copy.deepcopy(data["args"])
+              if rule in ("checksum","json"):
+                  raw=base64.b64decode(args[0],validate=True)
+                  if rule=="checksum":
+                      raw=raw[:-2]+b"\n" if raw.endswith(b"\r\n") else (raw[:-1]+b"\r\n" if raw.endswith(b"\n") else raw+b"\n")
+                  else:
+                      raw+=b" "
+                  args[0]=base64.b64encode(raw).decode()
+              elif rule=="mountinfo":
+                  args[0]="\n".join(args[0].splitlines()[::-1])+"\n"
+              elif rule=="backend":
+                  args[1][1]=args[1][1][::-1]
+              elif rule=="package":
+                  raw=base64.b64decode(args[3],validate=True)
+                  updated=gzip.compress(gzip.decompress(raw),mtime=1)
+                  h=lambda b:base64.b64encode(hashlib.sha512(b).digest()).decode()
+                  if args[2]==h(raw): args[2]=h(updated)
+                  args[3]=base64.b64encode(updated).decode()
+              else:
+                  args=reverse_maps(args)
+              return enc({"rule":rule,"args":args,"expected_result":data["expected_result"]})
+          def contrast(v):
+              # Change one ASCII alphanumeric byte in a real consumed argument
+              # (not fixture IDs or metadata). Equal encoded byte length.
+              if isinstance(v,str):
+                  for i,ch in enumerate(v):
+                      if ch.isascii() and ch.isalnum():
+                          return v[:i]+("Z" if ch!="Z" else "Y")+v[i+1:],True
+              if isinstance(v,list):
+                  for i,item in enumerate(v):
+                      x,ok=contrast(item)
+                      if ok: return v[:i]+[x]+v[i+1:],True
+              if isinstance(v,dict):
+                  for k,item in v.items():
+                      x,ok=contrast(item)
+                      if ok: return v|{k:x},True
+              return v,False
+
+          seeds = {c["id"]:c for c in plan["cases"]}
+          require(len(seeds)==len(plan["cases"]) and len(seeds)<=200 and len(groups)<=40, "fixture plan bounds")
+          rules = []
+          transcripts = []
+          run = {"entrypoint":ep,"entrypoint_sha256":ep_hash,"argv":["/usr/bin/python3",ep,"{source}","evaluate"]}
+          trans = {"entrypoint":ep,"entrypoint_sha256":ep_hash,"argv":["/usr/bin/python3",ep,"{source}","transform"]}
+          seen = set()
+          for gname,g in groups.items():
+              require(bool(re.fullmatch(r"[A-Za-z0-9-]+",gname)), "unsafe group name")
+              rule = {k:g[k] for k in ("requirement_id","risk_family","surface","axis_variants")}
+              rule.update(status="covered",oracle={"accept_exit_codes":[0],"reject_exit_codes":[1]},cases=[],metamorphic_pairs=[])
+              negative = 0
+              for sid in g["cases"]:
+                  require(sid not in seen and bool(re.fullmatch(r"[A-Za-z0-9-]+",sid)), "duplicate or unsafe case")
+                  seen.add(sid);seed=seeds[sid]
+                  require(seed["group"]==gname and seed["rule"]==g["rule"] and seed["expected"] in ("accept","reject"),"case binding differs")
+                  data={"rule":seed["rule"],"args":seed["args"],"expected_result":seed["expected_result"]}
+                  require((seed["expected"]=="accept") == isinstance(seed["expected_result"],dict),"missing independent positive return oracle")
+                  raw=enc(data,sort=True);variant=sibling(json.loads(raw))
+                  require(raw!=variant and len(raw)<=1_500_000 and len(variant)<=1_500_000,"missing or oversized transparent variant")
+                  if seed["rule"]=="backend":
+                      original_status=data["args"][1][1]
+                      transformed_status=json.loads(variant)["args"][1][1]
+                      require(original_status!=transformed_status and sorted(original_status)==sorted(transformed_status),
+                              "backend transformation failed to vary the actual consumed status pairs")
+                  reject=seed["expected"]=="reject"
+                  kind="benign" if not reject else "violation" if negative==0 else "mutation"
+                  negative += int(reject)
+                  pair_ids=[]
+                  for i,payload in enumerate((raw,variant)):
+                      cid=sid+("-A" if i==0 else "-B");pair_ids.append(cid)
+                      src="cases/"+cid+".json";source=root/src
+                      source_hash=write(source,payload)
+                      axes={a:vals[0] for a,vals in g["axis_variants"].items()}
+                      axes.update(binding="violation" if reject else "valid",transformation="original" if i==0 else "transparent-transform")
+                      if "origin" in seed:
+                          axes["origin"]=seed["origin"]
+                      procedure="Official isolated C1 checker replay: "+gname+" / "+seed["dimension"]
+                      errors=[]
+                      result=replay(run["argv"],ep,ep_hash,root,source,cid,errors)
+                      want=1 if reject else 0
+                      require(result is not None and not errors,"isolated backend blocked; no fallback: "+cid)
+                      expected_result_hash=None if reject else sha(enc(seed["expected_result"],sort=True))
+                      expected_stdout=(b"REJECT\n" if reject else ("ACCEPT "+expected_result_hash+"\n").encode())
+                      ok=result.returncode==want and result.stdout==expected_stdout and result.stderr==b""
+                      record={"case_id":cid,"head_sha":head,"procedure":procedure,"expected":seed["expected"],
+                              "returned_contract_sha256":expected_result_hash if ok and not reject else None,
+                              "observed":("reject" if result.returncode==1 else "accept" if result.returncode==0 else "error"),
+                              "exit_code":result.returncode,"stdout_sha256":sha(result.stdout),"stderr_sha256":sha(result.stderr)}
+                      proof="proof/"+cid+".json"
+                      ph=write(root/proof,enc(record,sort=True))
+                      transcripts.append(record)
+                      require(ok,"actual gate did not discriminate: "+cid)
+                      item={"id":cid,"kind":kind,"axes":axes,"expected":seed["expected"],"observed":record["observed"],
+                            "status":"passed","head_sha":head,"procedure":procedure,"source_path":src,"source_sha256":source_hash,
+                            "proof_path":proof,"proof_sha256":ph,"run":run}
+                      if kind=="mutation":item["mutation_id"]="MUT-"+sid
+                      rule["cases"].append(item)
+                  if reject and negative<=2:
+                      original_data=json.loads(raw)
+                      differing,ok=contrast(original_data["args"])
+                      changed=enc({"rule":original_data["rule"],"args":differing,
+                                   "expected_result":original_data["expected_result"]},sort=True)
+                      require(ok and len(changed)==len(raw) and changed!=raw,"no length-preserving consumed contrast")
+                      cp="cases/"+sid+"-contrast.json"
+                      ch=write(root/cp,changed)
+                      rule["metamorphic_pairs"].append({"left":pair_ids[0],"right":pair_ids[1],
+                          "relation_id":"C1-TRANSFORM-"+sid,
+                          "invariant":"Preserve the same violation and consumed subject under transparent representation; "+seed["dimension"],
+                          "transform":trans|{"contrast_source_path":cp,"contrast_source_sha256":ch}})
+              require(negative>=2,"no distinct violation and mutation in group")
+              rules.append(rule)
+          require(seen==set(seeds),"omitted reviewed fixture seed")
+          manifest={"schema_version":1,"head_sha":head,"rules":rules}
+          write(root/"semantic-mutation-saturation.json",enc(manifest,sort=True))
+          errors=validate(manifest,matrix,closure,root,head,snapshot)
+          write(out/"technical-result.json",enc({"status":"BLOCKED" if errors else "TECHNICAL_REPLAY_PASSED",
+               "scope":"synthetic replay only; no closure, production, GROUND, independent opinion, certification or READY",
+               "head":head,"seed_cases":len(seeds),"executed_cases":len(transcripts),"surfaces":len(rules),
+               "errors":errors,"limitations":plan["limitations"]},sort=True))
+          require(not errors,"official validator rejected semantic replay; see original technical-result artifact")
+          print("TECHNICAL_REPLAY_PASSED",head,len(transcripts),"isolated cases; no authority/READY")
+          PY
+      - name: Preserve original supplemental technical evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: c1-supplemental-semantic-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/c1-semantic-technical/
+          if-no-files-found: error
+          retention-days: 14
