@@ -8,6 +8,7 @@ import base64
 import gzip
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 import tempfile
@@ -123,6 +124,30 @@ def transform(case):
                       ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
 
 
+def require_exact_json_types(actual, expected):
+    """Reject JSON serialization aliases before canonical byte comparison."""
+    kind = type(expected)
+    if type(actual) is not kind:
+        raise RuntimeError("material return JSON type differs")
+    if kind is dict:
+        if (any(type(k) is not str for k in actual)
+                or any(type(k) is not str for k in expected)
+                or actual.keys() != expected.keys()):
+            raise RuntimeError("material return JSON object keys differ")
+        for key in expected:
+            require_exact_json_types(actual[key], expected[key])
+    elif kind is list:
+        if len(actual) != len(expected):
+            raise RuntimeError("material return JSON list length differs")
+        for item, reviewed in zip(actual, expected):
+            require_exact_json_types(item, reviewed)
+    elif kind is float:
+        if not math.isfinite(actual) or not math.isfinite(expected):
+            raise RuntimeError("non-finite material return")
+    elif kind not in (str, int, bool, type(None)):
+        raise RuntimeError("non-JSON material return type")
+
+
 def result_bytes(result, expected):
     """Normalize actual typed return, independently compare to reviewed expectation.
 
@@ -138,6 +163,7 @@ def result_bytes(result, expected):
         normalized = {"kind": "json", "value": result}
     else:
         raise RuntimeError("unknown independent return oracle")
+    require_exact_json_types(normalized, expected)
     canonical = lambda x: json.dumps(x, ensure_ascii=False, sort_keys=True,
                                     separators=(",", ":"), allow_nan=False).encode() + b"\n"
     actual = canonical(normalized)
