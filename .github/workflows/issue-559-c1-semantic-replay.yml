@@ -429,3 +429,338 @@ jobs:
           path: ${{ runner.temp }}/c1-semantic-technical/
           if-no-files-found: error
           retention-days: 14
+
+  acquisition-diagnostic:
+    # One prospective public transport diagnostic only, not operational C1.
+    # The reviewer must approve these exact bytes and the external controller
+    # must register exact H/tree/blob BEFORE opening the single draft PR.
+    if: github.event.action == 'opened' && github.event.pull_request.draft == true && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'ci/559-c1-acquisition-diagnostic' && github.run_attempt == 1
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    concurrency:
+      group: c1-acquisition-diagnostic-unique-v1
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - name: Authenticate prospective exact-H diagnostic authority and run history
+        env:
+          READ_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          /usr/bin/python3 -I -B - <<'PY'
+          import base64, hashlib, json, os, re, urllib.error, urllib.parse, urllib.request
+          from pathlib import Path
+          from datetime import datetime
+
+          REPO = "crgasparoto-br/training-system"
+          BASE = "edff942e9d5c2517bcca1aa13634027c58210d6d"
+          BRANCH = "ci/559-c1-acquisition-diagnostic"
+          WORKFLOW = ".github/workflows/issue-559-c1-semantic-replay.yml"
+          WF_ID = 474869763
+          AUTH_ID = 8238042709
+          AUTH_HASH = "ec5460addda606fae8e4d20c2f3eab2fada674b59172343bf4327ae0a8c500ca"
+          ACTOR_ID = 365582387
+          OUT = Path(os.environ["RUNNER_TEMP"]) / "c1-acquisition-diagnostic"
+          OUT.mkdir(mode=0o700, exist_ok=False)
+          records = []
+          stage = "context"
+
+          def require(ok):
+              if not ok:
+                  raise ValueError("guard")
+
+          def save(result):
+              (OUT / "identity.json").write_text(json.dumps({"result": result, "stages": records}, sort_keys=True)+"\n")
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+          def api(label, suffix, limit=8*1024*1024, paginated=False):
+              global stage
+              stage = label
+              req = urllib.request.Request("https://api.github.com/repos/"+REPO+suffix,
+                  headers={"Authorization":"Bearer "+os.environ["READ_TOKEN"], "Accept":"application/vnd.github+json",
+                           "X-GitHub-Api-Version":"2022-11-28", "Accept-Encoding":"identity"})
+              try:
+                  with opener.open(req, timeout=30) as r:
+                      require(r.status == 200 and r.geturl() == req.full_url)
+                      raw = r.read(limit+1)
+                      require(0 < len(raw) <= limit)
+                      more = 'rel="next"' in (r.headers.get("Link") or "")
+                      require(paginated or not more)
+                      records.append({"stage": label, "status": r.status, "bytes":len(raw)})
+                  v = json.loads(raw)
+                  return (v, more) if paginated else v
+              except urllib.error.HTTPError as e:
+                  records.append({"stage":label,"status":e.code})
+                  raise
+
+          def oid(s):
+              require(type(s) is str and re.fullmatch("[0-9a-f]{40}",s))
+              return s
+
+          def sha(raw):
+              return hashlib.sha256(raw).hexdigest()
+
+          def time(s):
+              return datetime.fromisoformat(s.replace("Z","+00:00"))
+
+          def check_pr(p, number,H):
+              require(p["number"]==number and p["draft"] is True and p["state"]=="open"
+                 and p.get("merged") is not True and p["head"]["repo"]["full_name"]==REPO
+                 and p["base"]["repo"]["full_name"]==REPO and p["head"]["ref"]==BRANCH
+                 and p["base"]["ref"]=="main" and p["head"]["sha"]==H and p["base"]["sha"]==BASE)
+
+          try:
+              require(os.environ["GITHUB_REPOSITORY"]==REPO and os.environ["GITHUB_EVENT_NAME"]=="pull_request"
+                and os.environ["RUNNER_OS"]=="Linux" and os.environ["RUNNER_ARCH"]=="X64"
+                and os.environ["RUNNER_ENVIRONMENT"]=="github-hosted" and os.environ["GITHUB_RUN_ATTEMPT"]=="1")
+              os_release = Path("/etc/os-release").read_text()
+              require(re.search(r'^VERSION_ID="?26\.04"?$', os_release,re.M) is not None)
+              image_os, image_version = os.environ["ImageOS"], os.environ["ImageVersion"]
+              require(re.fullmatch(r"ubuntu26", image_os) is not None and re.fullmatch(r"[0-9.]{1,40}",image_version))
+              e=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+              require(e["action"]=="opened")
+              n=e["number"]
+              require(type(n) is int and n>0)
+              H=oid(e["pull_request"]["head"]["sha"])
+              P=oid(os.environ["GITHUB_SHA"])
+              rid,ordinal=int(os.environ["GITHUB_RUN_ID"]),int(os.environ["GITHUB_RUN_NUMBER"])
+              check_pr(e["pull_request"],n,H)
+              require(e["pull_request"]["merge_commit_sha"] in (None,P))
+              stage="original-authority"
+              a=api("original-authority","/issues/comments/"+str(AUTH_ID))
+              require(a["id"]==AUTH_ID and a["user"]["id"]==ACTOR_ID and a["user"]["login"]=="crgSolverIt"
+                and a["issue_url"]=="https://api.github.com/repos/"+REPO+"/issues/559"
+                and a["created_at"]==a["updated_at"] and sha(a["body"].encode())==AUTH_HASH)
+              branch=api("protected-base","/branches/main")
+              require(branch["protected"] is True and branch["commit"]["sha"]==BASE)
+              p=api("draft-pr","/pulls/"+str(n))
+              check_pr(p,n,H)
+              require(p["merge_commit_sha"]==P)
+              h=api("candidate-commit","/git/commits/"+H)
+              preview=api("preview-commit","/git/commits/"+P)
+              tree=oid(h["tree"]["sha"])
+              require(h["sha"]==H and [x["sha"] for x in h["parents"]]==[BASE]
+                 and preview["sha"]==P and [x["sha"] for x in preview["parents"]]==[BASE,H]
+                 and preview["tree"]["sha"]==tree)
+              b=api("base-commit","/git/commits/"+BASE)
+              require(b["sha"]==BASE)
+              dif=api("candidate-scope","/compare/"+BASE+"..."+H)
+              require(dif["status"]=="ahead" and dif["total_commits"]==1 and len(dif["files"])==1
+                  and dif["files"][0]["filename"]==WORKFLOW and dif["files"][0]["status"]=="modified")
+              w=api("reviewed-workflow","/contents/"+WORKFLOW+"?ref="+H)
+              require(w["type"]=="file" and w["encoding"]=="base64" and w["path"]==WORKFLOW)
+              raw=base64.b64decode(w["content"],validate=False)
+              require(len(raw)==w["size"] and hashlib.sha1(f"blob {len(raw)}\0".encode()+raw).hexdigest()==w["sha"]
+                  and dif["files"][0]["sha"]==w["sha"])
+              digest=sha(raw)
+              stage="external-exact-review-record"
+              marker="C1-ACQUISITION-AUTHORITY-V1"
+              prefix=f"{marker}\nbase={BASE}\nhead={H}\ntree={tree}\nworkflow_sha256={digest}\nbranch={BRANCH}\nauthorization={AUTH_ID}\nreview="
+              matches=[]
+              for page in range(1,11):
+                  comments, more=api("review-record-page",f"/issues/559/comments?per_page=100&page={page}",paginated=True)
+                  require(type(comments) is list)
+                  matches.extend(c for c in comments if c["body"].startswith(marker+"\n"))
+                  if not more:
+                      break
+              else:
+                  raise ValueError("review record pagination bound")
+              require(len(matches)==1)
+              c=matches[0]
+              require(c["user"]["id"]==ACTOR_ID and c["user"]["login"]=="crgSolverIt"
+                 and c["author_association"]=="COLLABORATOR" and c["created_at"]==c["updated_at"]
+                 and c["issue_url"]==a["issue_url"] and c["body"].startswith(prefix)
+                 and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\nexecution=one-natural-opened-draft-readonly\npreview=github-merge-of-base-and-head",c["body"][len(prefix):])
+                 and time(a["created_at"])<=time(c["created_at"])<time(p["created_at"]))
+              r=api("current-run","/actions/runs/"+str(rid))
+              require(r["id"]==rid and r["run_number"]==ordinal and r["run_attempt"]==1 and r["workflow_id"]==WF_ID
+                 and r["path"]==WORKFLOW and r["event"]=="pull_request" and r["head_branch"]==BRANCH and r["head_sha"]==H
+                 and r["repository"]["full_name"]==REPO and r["head_repository"]["full_name"]==REPO
+                 and time(c["created_at"])<time(r["created_at"]))
+              history=api("one-natural-run","/actions/workflows/"+str(WF_ID)+"/runs?branch="+urllib.parse.quote(BRANCH,safe="")+"&event=pull_request&per_page=100")
+              require(history["total_count"]==1 and len(history["workflow_runs"])==1)
+              old=history["workflow_runs"][0]
+              require(old["id"]==rid and old["run_number"]==ordinal and old["run_attempt"]==1 and old["head_sha"]==H)
+              # Last read of the PR confirms it is still the reviewed draft; no authority
+              # is derived from candidate bytes alone, nor from this technical evidence.
+              check_pr(api("draft-pr-recheck","/pulls/"+str(n)),n,H)
+              save({"status":"eligible","base":BASE,"head":H,"preview":P,"tree":tree,"workflowSha256":digest,
+                 "reviewRecordId":c["id"],"reviewRecordSha256":sha(c["body"].encode()),"authorizationId":AUTH_ID,
+                 "pullRequest":n,"runId":rid,"ordinal":ordinal,"attempt":1,"runnerImage":image_os,"runnerVersion":image_version})
+              print("Diagnostic identity eligible; no C1 authority")
+          except Exception as exc:
+              save({"status":"blocked","stage":stage,"classification":type(exc).__name__ if type(exc) in
+                    (ValueError,KeyError,TypeError,urllib.error.HTTPError,urllib.error.URLError,TimeoutError) else "other"})
+              raise SystemExit("Diagnostic identity blocked; see sanitized artifact")
+          PY
+      - name: Acquire only immutable public objects without GitHub credential
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME=/nonexistent DIAGNOSTIC_OUTPUT="$RUNNER_TEMP/c1-acquisition-diagnostic" /usr/bin/python3 -I -B - <<'PY'
+          import base64, gzip, hashlib, io, json, os, re, urllib.error, urllib.parse, urllib.request
+          from pathlib import Path
+
+          # Fixed public transport from the exact protected producer. No checkout,
+          # candidate module, package installation, Docker or database.
+          OUT=Path(os.environ["DIAGNOSTIC_OUTPUT"])
+          identity=json.loads((OUT/"identity.json").read_text())["result"]
+          records=[]
+          stage="context"
+          subject="none"
+
+          def require(ok):
+              if not ok:
+                  raise ValueError("guard")
+
+          def sha(raw):
+              return hashlib.sha256(raw).hexdigest()
+
+          def save(result):
+              (OUT/"acquisition.json").write_text(json.dumps({"identity":identity,"result":result,"stages":records,
+                    "scope":"current public acquisition only; not original endpoint, Docker, C1, approval or certification"},sort_keys=True)+"\n")
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+          def fetch(s,t,url,host,max_bytes,timeout,headers=None,allow_cdn=False,secret=False):
+              global stage,subject
+              stage,subject=t,s
+              p=urllib.parse.urlsplit(url)
+              require(p.scheme=="https" and p.hostname==host and p.port in (None,443)
+                 and not p.username and not p.password and not p.fragment)
+              req=urllib.request.Request(url,headers={"Accept-Encoding":"identity"}|(headers or {}))
+              try:
+                  r=opener.open(req,timeout=timeout)
+              except urllib.error.HTTPError as exc:
+                  records.append({"subject":s,"stage":t,"host":host,"status":exc.code})
+                  if not allow_cdn or exc.code not in (302,307):
+                      raise
+                  target=exc.headers.get("Location","")
+                  q=urllib.parse.urlsplit(target)
+                  require(q.scheme=="https" and q.hostname=="production.cloudfront.docker.com"
+                      and q.port in (None,443) and not q.username and not q.password and not q.fragment)
+                  # No bearer or other credential crosses to the CDN.
+                  return fetch(s,"config-cdn",target,"production.cloudfront.docker.com",max_bytes,timeout)
+              with r:
+                  records.append({"subject":s,"stage":t,"host":host,"status":r.status})
+                  require(r.status==200 and r.geturl()==url)
+                  raw=r.read(max_bytes+1)
+                  require(0<len(raw)<=max_bytes)
+                  records[-1]["bytes"]=len(raw)
+                  if not secret:
+                      records[-1]["sha256"]=sha(raw)
+              return raw
+
+          PINS={
+           "pg":("postgres","e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93",10301,
+                 "a21b89cba8b1d2fde2c32d6bf5b50d540ab370ac05e93dfc63ad36a8893341ae",2867,
+                 "f67ed0fd71923a18e1e67a6a1a3592056b3b85616fdff9c8dc17ef2ea0ebc729",8871),
+           "node":("node","8f693eaa7e0a8e71560c9a82b55fd54c2ae920a2ba5d2cde28bac7d1c01c9ba5",6410,
+                 "cacf10e99285cbbc891452e31249c1b5ec3ba225f40028fae946b75aeaf1b66a",2493,
+                 "33ed5ef90e835c40007b658b2d7cb1354b282bffcb53feceb305e9feff1d98e1",6749),
+          }
+          OCI_INDEX="application/vnd.oci.image.index.v1+json"
+          OCI_MANIFEST="application/vnd.oci.image.manifest.v1+json"
+          OCI_CONFIG="application/vnd.oci.image.config.v1+json"
+          def chain(s):
+              repo,i,isz,m,msz,c,csz=PINS[s]
+              url="https://auth.docker.io/token?"+urllib.parse.urlencode(
+                   {"service":"registry.docker.io","scope":"repository:library/"+repo+":pull"})
+              token=json.loads(fetch(s,"anonymous-token",url,"auth.docker.io",65536,30,secret=True)).get("token")
+              require(type(token) is str and 0<len(token)<64000 and not any(ch.isspace() for ch in token))
+              base="https://registry-1.docker.io/v2/library/"+repo+"/"
+              def item(stage,path,digest,size,accept,cdn=False):
+                  raw=fetch(s,stage,base+path+"sha256:"+digest,"registry-1.docker.io",size,30,
+                      {"Authorization":"Bearer "+token,"Accept":accept},allow_cdn=cdn)
+                  require(len(raw)==size and sha(raw)==digest)
+                  records[-1]["pinVerified"]=True
+                  return json.loads(raw)
+              idx=item("index","manifests/",i,isz,OCI_INDEX)
+              require(idx["schemaVersion"]==2 and idx["mediaType"]==OCI_INDEX)
+              desc=[d for d in idx["manifests"] if d.get("platform",{}).get("os")=="linux"
+                    and d.get("platform",{}).get("architecture")=="amd64"]
+              require(len(desc)==1 and desc[0]["digest"]=="sha256:"+m and desc[0]["size"]==msz
+                  and desc[0]["mediaType"]==OCI_MANIFEST and desc[0]["platform"].get("variant") in (None,""))
+              manifest=item("manifest","manifests/",m,msz,OCI_MANIFEST)
+              require(manifest["schemaVersion"]==2 and manifest["mediaType"]==OCI_MANIFEST
+                  and manifest["config"]=={"mediaType":OCI_CONFIG,"digest":"sha256:"+c,"size":csz})
+              config=item("config","blobs/",c,csz,"application/octet-stream",True)
+              del token
+              require(config["os"]=="linux" and config["architecture"]=="amd64")
+              if s=="node":
+                  require("NODE_VERSION=20.20.2" in config["config"]["Env"] and config["config"].get("Volumes") in (None,{}))
+
+          PRISMA="5.22.0"
+          ENGINE="605197351a3c8bdd595af2d2a9bc3025bca48ea2"
+          PACKAGES={
+           "prisma":(PRISMA,"vtpjW3XuYCSnMsNVBjLMNkTj6OZbudcPPTPYHqX0CJfpcdWciI1dM8uHETwmDxxiqEwCIE6WvXucWUetJgfu/A=="),
+           "@prisma/engines":(PRISMA,"UNjfslWhAt06kVL3CjkuYpHAWSO6L4kDCVPegV6itt7nD1kSJavd3vhgAEhjglLJJKEdJ7oIqDJ+yHk6qO8gPA=="),
+           "@prisma/debug":(PRISMA,"AUt44v3YJeggO2ZU5BkXI7M4hu9BF2zzH2iF2V5pyXT/lRTyWiElZ7It+bRH1EshoMRxHgpYg4VB6rCM+mG5jQ=="),
+           "@prisma/engines-version":(PRISMA+"-44."+ENGINE,"2PTmxFR2yHW/eB3uqWtcgRcgAbG1rwG9ZriSvQw+nnb7c4uCr3RAcGMb6/zfE88SKlC1Nj2ziUvc96Z379mHgQ=="),
+           "@prisma/fetch-engine":(PRISMA,"bkrD/Mc2fSvkQBV5EpoFcZ87AvOgDxbG99488a5cexp5Ccny+UM6MAe/UFkUC0wLYD9+9befNOqGiIJhhq+HbA=="),
+           "@prisma/get-platform":(PRISMA,"pHhpQdr1UPFpt+zFfnPazhulaZYCUqeIcPpJViYoq9R+D/yw4fjE+CtnsnKzPYm0ddUbeXUzjGVGIRVgPDCk4Q=="),
+          }
+          PLATFORM="debian-openssl-3.0.x"
+          ENGINES={
+           "schema-engine":("af3cf33c73a950cdc626f921534f2543bacdb2976add12b1311456f5866dbe15",7896069,
+                            "cedeae04739cfa085493da2bafb5d1e4da0247fc74f2995a51ee24f20c9890be",18802864),
+           "libquery_engine.so.node":("113c0c2093233206668c7e90183ec6570618972c7d9a8db27447ae9c55620a34",7399215,
+                                      "35860a5c0fb2f79e7b38c40747c4d212318d97e1910ca528b133c802716de0b8",16161048),
+          }
+          def checksum(raw,filename,pin):
+              suffix=re.escape(filename.encode())
+              m=re.fullmatch(rb"([a-f0-9]{64})(?:[ \t]+(?:"+suffix+rb"|\./"+re.escape(PLATFORM.encode())+rb"/"+suffix+rb"))?\r?\n?",raw)
+              require(m is not None and m.group(1).decode()==pin)
+              records[-1]["pinVerified"]=True
+
+          try:
+              require(set(os.environ)=={"PATH","LANG","HOME","DIAGNOSTIC_OUTPUT"} and os.environ["HOME"]=="/nonexistent"
+                  and identity["status"]=="eligible" and not Path("/nonexistent").exists())
+              chain("pg")
+              chain("node")
+              for pkg,(version,pin) in PACKAGES.items():
+                  url=f"https://registry.npmjs.org/{pkg}/-/{pkg.split('/')[-1]}-{version}.tgz"
+                  raw=fetch(pkg,"npm-tarball",url,"registry.npmjs.org",96*1024*1024,60)
+                  require(base64.b64encode(hashlib.sha512(raw).digest()).decode()==pin)
+                  records[-1]["sha512Verified"]=True
+                  del raw
+              for name,(gz,gzlen,rawpin,rawlen) in ENGINES.items():
+                  url=f"https://binaries.prisma.sh/all_commits/{ENGINE}/{PLATFORM}/{name}"
+                  checksum(fetch(name,"engine-gzip-checksum",url+".gz.sha256","binaries.prisma.sh",512,60),name+".gz",gz)
+                  checksum(fetch(name,"engine-raw-checksum",url+".sha256","binaries.prisma.sh",512,60),name,rawpin)
+                  compressed=fetch(name,"engine-gzip",url+".gz","binaries.prisma.sh",gzlen,60)
+                  require(len(compressed)==gzlen and sha(compressed)==gz)
+                  with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as f:
+                      raw=f.read(rawlen+1)
+                  require(len(raw)==rawlen and sha(raw)==rawpin and raw[:4]==b"\x7fELF")
+                  records[-1].update(pinVerified=True,rawBytes=len(raw),rawSha256=sha(raw))
+                  del compressed,raw
+              save({"status":"all-current-public-objects-verified"})
+              print("Current acquisition verified; no C1 authority")
+          except Exception as exc:
+              save({"status":"blocked","stage":stage,"subject":subject,"classification":type(exc).__name__ if type(exc) in
+                    (ValueError,KeyError,TypeError,urllib.error.HTTPError,urllib.error.URLError,TimeoutError,EOFError,OSError) else "other"})
+              raise SystemExit("Public acquisition blocked; see sanitized artifact")
+          PY
+      - name: Preserve sanitized one-shot acquisition diagnostic
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: c1-acquisition-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/c1-acquisition-diagnostic/
+          if-no-files-found: error
+          retention-days: 14
