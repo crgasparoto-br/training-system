@@ -46,6 +46,9 @@ REF_FILES={
 C1_MODULES=("adapter","boundary","docker_boundary","material","observations","registry","runtime","sequence","transition","collect")
 C1_TESTS=("boundary","docker_boundary","material","observations","runtime","sequence","transition","collect")
 PATHS=sorted({WORKFLOW,"docs/execution-plans/active/issue-559-c1-isolated-lineage.md",
+    ".github/workflows/issue-559-c1-semantic-replay.yml",
+    "scripts/fixtures/issue-559/c1-semantic-plan.json",
+    "scripts/fixtures/issue-559/c1-semantic-probe.py",
     *REF_FILES,*("scripts/issue_559_c1_"+x+".py" for x in C1_MODULES),
     *("scripts/test_issue_559_c1_"+x+".py" for x in C1_TESTS),
     *(v[0] for v in SOURCES.values() if "/lineages/" in v[0])})
