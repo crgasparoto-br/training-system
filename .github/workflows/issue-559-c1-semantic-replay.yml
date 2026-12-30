@@ -321,7 +321,7 @@ jobs:
                   args[3]=base64.b64encode(updated).decode()
               else:
                   args=reverse_maps(args)
-              return enc({"rule":rule,"args":args})
+              return enc({"rule":rule,"args":args,"expected_result":data["expected_result"]})
           def contrast(v):
               # Change one ASCII alphanumeric byte in a real consumed argument
               # (not fixture IDs or metadata). Equal encoded byte length.
@@ -355,9 +355,15 @@ jobs:
                   require(sid not in seen and bool(re.fullmatch(r"[A-Za-z0-9-]+",sid)), "duplicate or unsafe case")
                   seen.add(sid);seed=seeds[sid]
                   require(seed["group"]==gname and seed["rule"]==g["rule"] and seed["expected"] in ("accept","reject"),"case binding differs")
-                  data={"rule":seed["rule"],"args":seed["args"]}
+                  data={"rule":seed["rule"],"args":seed["args"],"expected_result":seed["expected_result"]}
+                  require((seed["expected"]=="accept") == isinstance(seed["expected_result"],dict),"missing independent positive return oracle")
                   raw=enc(data,sort=True);variant=sibling(json.loads(raw))
                   require(raw!=variant and len(raw)<=1_500_000 and len(variant)<=1_500_000,"missing or oversized transparent variant")
+                  if seed["rule"]=="backend":
+                      original_status=data["args"][1][1]
+                      transformed_status=json.loads(variant)["args"][1][1]
+                      require(original_status!=transformed_status and sorted(original_status)==sorted(transformed_status),
+                              "backend transformation failed to vary the actual consumed status pairs")
                   reject=seed["expected"]=="reject"
                   kind="benign" if not reject else "violation" if negative==0 else "mutation"
                   negative += int(reject)
@@ -368,13 +374,18 @@ jobs:
                       source_hash=write(source,payload)
                       axes={a:vals[0] for a,vals in g["axis_variants"].items()}
                       axes.update(binding="violation" if reject else "valid",transformation="original" if i==0 else "transparent-transform")
+                      if "origin" in seed:
+                          axes["origin"]=seed["origin"]
                       procedure="Official isolated C1 checker replay: "+gname+" / "+seed["dimension"]
                       errors=[]
                       result=replay(run["argv"],ep,ep_hash,root,source,cid,errors)
                       want=1 if reject else 0
                       require(result is not None and not errors,"isolated backend blocked; no fallback: "+cid)
-                      ok=result.returncode==want and result.stdout==seed["expected"].upper().encode()+b"\n" and result.stderr==b""
+                      expected_result_hash=None if reject else sha(enc(seed["expected_result"],sort=True))
+                      expected_stdout=(b"REJECT\n" if reject else ("ACCEPT "+expected_result_hash+"\n").encode())
+                      ok=result.returncode==want and result.stdout==expected_stdout and result.stderr==b""
                       record={"case_id":cid,"head_sha":head,"procedure":procedure,"expected":seed["expected"],
+                              "returned_contract_sha256":expected_result_hash if ok and not reject else None,
                               "observed":("reject" if result.returncode==1 else "accept" if result.returncode==0 else "error"),
                               "exit_code":result.returncode,"stdout_sha256":sha(result.stdout),"stderr_sha256":sha(result.stderr)}
                       proof="proof/"+cid+".json"
@@ -389,7 +400,8 @@ jobs:
                   if reject and negative<=2:
                       original_data=json.loads(raw)
                       differing,ok=contrast(original_data["args"])
-                      changed=enc({"rule":original_data["rule"],"args":differing},sort=True)
+                      changed=enc({"rule":original_data["rule"],"args":differing,
+                                   "expected_result":original_data["expected_result"]},sort=True)
                       require(ok and len(changed)==len(raw) and changed!=raw,"no length-preserving consumed contrast")
                       cp="cases/"+sid+"-contrast.json"
                       ch=write(root/cp,changed)

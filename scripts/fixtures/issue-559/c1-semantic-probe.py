@@ -119,25 +119,55 @@ def transform(case):
         args[3] = base64.b64encode(after).decode("ascii")
     else:
         args = reversed_mappings(args)
-    return json.dumps({"rule": rule, "args": args}, ensure_ascii=False,
-                      separators=(",", ":")).encode("utf-8") + b"\n"
+    return json.dumps({"rule": rule, "args": args, "expected_result": case["expected_result"]},
+                      ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+
+
+def result_bytes(result, expected):
+    """Normalize actual typed return, independently compare to reviewed expectation.
+
+    Do not treat bool as int, None as empty, or a lossy string representation as
+    the consumed result. A mismatch is an execution error, never a rejection.
+    """
+    if expected["kind"] == "bytes-map":
+        if type(result) is not dict or any(type(k) is not str or type(v) is not bytes for k,v in result.items()):
+            raise RuntimeError("unexpected binary return type")
+        normalized = {"kind": "bytes-map", "value": {
+            k: base64.b64encode(v).decode("ascii") for k,v in result.items()}}
+    elif expected["kind"] == "json":
+        normalized = {"kind": "json", "value": result}
+    else:
+        raise RuntimeError("unknown independent return oracle")
+    canonical = lambda x: json.dumps(x, ensure_ascii=False, sort_keys=True,
+                                    separators=(",", ":"), allow_nan=False).encode() + b"\n"
+    actual = canonical(normalized)
+    if actual != canonical(expected):
+        raise RuntimeError("material return does not match reviewed expectation")
+    return actual
 
 
 def main():
     if len(sys.argv) != 3 or sys.argv[2] not in ("evaluate", "transform"):
         raise RuntimeError("invalid synthetic replay invocation")
     data = json.loads(Path(sys.argv[1]).read_bytes())
-    if set(data) != {"rule", "args"}:
+    if set(data) != {"rule", "args", "expected_result"}:
         raise RuntimeError("invalid fixture envelope")
     if sys.argv[2] == "transform":
         sys.stdout.buffer.write(transform(data))
         return 0
     try:
-        evaluate(data)
+        result = evaluate(data)
     except (ValueError, UnicodeDecodeError):
         print("REJECT")
         return 1
-    print("ACCEPT")
+    expected = data["expected_result"]
+    if expected is None:
+        # A negative seed which reached here is a surviving attack. The host
+        # requires exit 1 and the exact REJECT output, so this cannot pass.
+        print("ACCEPT")
+    else:
+        # Use the actual return, not the fixture's expected digest as output.
+        print("ACCEPT " + hashlib.sha256(result_bytes(result, expected)).hexdigest())
     return 0
 
 
