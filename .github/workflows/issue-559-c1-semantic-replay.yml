@@ -19,8 +19,6 @@ jobs:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'ci/559-c1-isolated' && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env:
-      OUTPUT: ${{ runner.temp }}/c1-semantic-technical
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -41,6 +39,7 @@ jobs:
       - name: Authenticate source and execute official isolated replay
         env:
           READ_TOKEN: ${{ github.token }}
+          OUTPUT: ${{ runner.temp }}/c1-semantic-technical
         shell: bash
         run: |
           set -euo pipefail
@@ -427,6 +426,6 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: c1-supplemental-semantic-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
-          path: ${{ env.OUTPUT }}/
+          path: ${{ runner.temp }}/c1-semantic-technical/
           if-no-files-found: error
           retention-days: 14
